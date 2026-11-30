@@ -207,6 +207,7 @@ fmt.Println(result)
 | `SuccessfulOperations` | `int64` | `successful_operations` | Count of successful operations. |
 | `FailedOperations` | `int64` | `failed_operations` | Count of failed operations. |
 | `Definition` | `interface{}` | `definition` | Automation definition snapshot pinned by this run. For performance reasons, this is not provided when listing Automation runs. |
+| `ApplicationActions` | `interface{}` | `application_actions` | Normalized application action metadata keyed by pinned action fingerprint. |
 | `NodeStates` | `interface{}` | `node_states` | Status and execution stage for each node in this run. For performance reasons, this is not provided when listing Automation runs. |
 | `ExecutionNodes` | `[]files_sdk.AutomationExecutionNode` | `execution_nodes` | Execution status, timing, and bounded output summaries for each node. For performance reasons, this is not provided when listing Automation runs. |
 | `JournalUrl` | `string` | `journal_url` | Link to the run journal artifact. |

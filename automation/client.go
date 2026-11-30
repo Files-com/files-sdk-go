@@ -32,8 +32,12 @@ func (i *Iter) Reload(opts ...files_sdk.RequestResponseOption) files_sdk.IterI {
 // All returns an iterator over the listing's remaining resources, each with a
 // nil error, followed by the error that stops the listing, if any. Pages are
 // requested as the loop reaches them. See files_sdk.IterAll.
-func (i *Iter) All() iter.Seq2[files_sdk.Automation, error] {
-	return files_sdk.IterAll[files_sdk.Automation](i.Iter)
+//
+// This package's listings return different types, so All yields each resource
+// unchanged, as an any value; use a type assertion or type switch to read it.
+// List yields files_sdk.Automation values, ListApplicationActions yields files_sdk.AutomationApplicationAction values, and ListApplications yields files_sdk.AutomationApplication values.
+func (i *Iter) All() iter.Seq2[any, error] {
+	return files_sdk.IterAll[any](i.Iter)
 }
 
 // Automation returns the current resource. Call it only after Next returns true.
@@ -54,6 +58,7 @@ func (i *Iter) LoadResource(identifier interface{}, opts ...files_sdk.RequestRes
 // List returns an iterator for GET /automations.
 // Pages are requested as iteration reaches them: range over Iter.All, or call
 // Next and then check Err.
+// Iter.All yields this listing's resources as files_sdk.Automation values.
 func (c *Client) List(params files_sdk.AutomationListParams, opts ...files_sdk.RequestResponseOption) (*Iter, error) {
 	i := &Iter{Iter: &files_sdk.Iter{}, Client: c}
 	path, err := lib.BuildPath("/automations", params)
@@ -81,6 +86,64 @@ func (c *Client) Find(params files_sdk.AutomationFindParams, opts ...files_sdk.R
 // Find calls Client.Find using the default configuration.
 func Find(params files_sdk.AutomationFindParams, opts ...files_sdk.RequestResponseOption) (automation files_sdk.Automation, err error) {
 	return (&Client{}).Find(params, opts...)
+}
+
+// AutomationApplicationAction returns the current resource. Call it only after Next returns true.
+func (i *Iter) AutomationApplicationAction() files_sdk.AutomationApplicationAction {
+	return i.Current().(files_sdk.AutomationApplicationAction)
+}
+
+// ListApplicationActions returns an iterator for GET /automations/application_actions.
+// Pages are requested as iteration reaches them: range over Iter.All, or call
+// Next and then check Err.
+// Iter.All yields this listing's resources as files_sdk.AutomationApplicationAction values.
+//
+// API operation: List actions available for an Automation application.
+func (c *Client) ListApplicationActions(params files_sdk.AutomationListApplicationActionsParams, opts ...files_sdk.RequestResponseOption) (*Iter, error) {
+	i := &Iter{Iter: &files_sdk.Iter{}, Client: c}
+	path, err := lib.BuildPath("/automations/application_actions", params)
+	if err != nil {
+		return i, err
+	}
+	i.ListParams = &params
+	list := files_sdk.AutomationApplicationActionCollection{}
+	i.Query = listquery.Build(c.Config, path, &list, opts...)
+	return i, nil
+}
+
+// ListApplicationActions returns a listing iterator using the default configuration.
+// See Client.ListApplicationActions for the operation and paging behavior.
+func ListApplicationActions(params files_sdk.AutomationListApplicationActionsParams, opts ...files_sdk.RequestResponseOption) (*Iter, error) {
+	return (&Client{}).ListApplicationActions(params, opts...)
+}
+
+// AutomationApplication returns the current resource. Call it only after Next returns true.
+func (i *Iter) AutomationApplication() files_sdk.AutomationApplication {
+	return i.Current().(files_sdk.AutomationApplication)
+}
+
+// ListApplications returns an iterator for GET /automations/applications.
+// Pages are requested as iteration reaches them: range over Iter.All, or call
+// Next and then check Err.
+// Iter.All yields this listing's resources as files_sdk.AutomationApplication values.
+//
+// API operation: List applications available in the Automation builder.
+func (c *Client) ListApplications(params files_sdk.AutomationListApplicationsParams, opts ...files_sdk.RequestResponseOption) (*Iter, error) {
+	i := &Iter{Iter: &files_sdk.Iter{}, Client: c}
+	path, err := lib.BuildPath("/automations/applications", params)
+	if err != nil {
+		return i, err
+	}
+	i.ListParams = &params
+	list := files_sdk.AutomationApplicationCollection{}
+	i.Query = listquery.Build(c.Config, path, &list, opts...)
+	return i, nil
+}
+
+// ListApplications returns a listing iterator using the default configuration.
+// See Client.ListApplications for the operation and paging behavior.
+func ListApplications(params files_sdk.AutomationListApplicationsParams, opts ...files_sdk.RequestResponseOption) (*Iter, error) {
+	return (&Client{}).ListApplications(params, opts...)
 }
 
 // GetAuthoringSchema calls GET /automations/authoring_schema.

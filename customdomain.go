@@ -19,7 +19,7 @@ type CustomDomain struct {
 	OutboundIpAddresses []string `json:"outbound_ip_addresses,omitempty" path:"outbound_ip_addresses,omitempty" url:"outbound_ip_addresses,omitempty"`
 	// Customer-owned domain name.
 	Domain string `json:"domain,omitempty" path:"domain,omitempty" url:"domain,omitempty"`
-	// Where this custom domain routes. Can be `site_alias`, `public_hosting`, `s3_endpoint`, or `unassigned` (not routing traffic). Set to `unassigned` automatically when a bound `public_hosting` folder behavior is deleted, and can be set manually via the API for any reason.
+	// Where this custom domain routes. Can be `site_alias`, `public_hosting`, `s3_endpoint`, `file_content`, or `unassigned` (not routing traffic). Each Site can have one File Content domain in its default workspace. It applies to the whole Site and uses the Site's existing dedicated HTTPS IPs. Set to `unassigned` automatically when a bound `public_hosting` folder behavior is deleted, and can be set manually via the API for any reason.
 	Destination string `json:"destination,omitempty" path:"destination,omitempty" url:"destination,omitempty"`
 	// Current DNS verification status.
 	DnsStatus string `json:"dns_status,omitempty" path:"dns_status,omitempty" url:"dns_status,omitempty"`
@@ -61,6 +61,7 @@ func (u CustomDomainDestinationEnum) Enum() map[string]CustomDomainDestinationEn
 		"public_hosting": CustomDomainDestinationEnum("public_hosting"),
 		"s3_endpoint":    CustomDomainDestinationEnum("s3_endpoint"),
 		"unassigned":     CustomDomainDestinationEnum("unassigned"),
+		"file_content":   CustomDomainDestinationEnum("file_content"),
 	}
 }
 
@@ -86,7 +87,7 @@ type CustomDomainCreateParams struct {
 	AvailableToAllWorkspaces *bool `url:"available_to_all_workspaces,omitempty" json:"available_to_all_workspaces,omitempty" path:"available_to_all_workspaces"`
 	// Workspace ID (0 for the default workspace).
 	WorkspaceId int64 `url:"workspace_id,omitempty" json:"workspace_id,omitempty" path:"workspace_id"`
-	// Where this custom domain routes. Can be `site_alias`, `public_hosting`, `s3_endpoint`, or `unassigned` (not routing traffic). Set to `unassigned` automatically when a bound `public_hosting` folder behavior is deleted, and can be set manually via the API for any reason. Values: site_alias, public_hosting, s3_endpoint, unassigned.
+	// Where this custom domain routes. Can be `site_alias`, `public_hosting`, `s3_endpoint`, `file_content`, or `unassigned` (not routing traffic). Each Site can have one File Content domain in its default workspace. It applies to the whole Site and uses the Site's existing dedicated HTTPS IPs. Set to `unassigned` automatically when a bound `public_hosting` folder behavior is deleted, and can be set manually via the API for any reason. Values: site_alias, public_hosting, s3_endpoint, unassigned, file_content.
 	Destination CustomDomainDestinationEnum `url:"destination,omitempty" json:"destination,omitempty" path:"destination"`
 	// Public Hosting behavior ID when this domain routes to a specific Public Hosting behavior. Preserved as historical context when `destination` becomes `unassigned`.
 	FolderBehaviorId int64 `url:"folder_behavior_id,omitempty" json:"folder_behavior_id,omitempty" path:"folder_behavior_id"`
@@ -112,7 +113,7 @@ type CustomDomainUpdateParams struct {
 	AvailableToAllWorkspaces *bool `url:"available_to_all_workspaces,omitempty" json:"available_to_all_workspaces,omitempty" path:"available_to_all_workspaces"`
 	// Workspace ID (0 for the default workspace).
 	WorkspaceId int64 `url:"workspace_id,omitempty" json:"workspace_id,omitempty" path:"workspace_id"`
-	// Where this custom domain routes. Can be `site_alias`, `public_hosting`, `s3_endpoint`, or `unassigned` (not routing traffic). Set to `unassigned` automatically when a bound `public_hosting` folder behavior is deleted, and can be set manually via the API for any reason. Values: site_alias, public_hosting, s3_endpoint, unassigned.
+	// Where this custom domain routes. Can be `site_alias`, `public_hosting`, `s3_endpoint`, `file_content`, or `unassigned` (not routing traffic). Each Site can have one File Content domain in its default workspace. It applies to the whole Site and uses the Site's existing dedicated HTTPS IPs. Set to `unassigned` automatically when a bound `public_hosting` folder behavior is deleted, and can be set manually via the API for any reason. Values: site_alias, public_hosting, s3_endpoint, unassigned, file_content.
 	Destination CustomDomainDestinationEnum `url:"destination,omitempty" json:"destination,omitempty" path:"destination"`
 	// Public Hosting behavior ID when this domain routes to a specific Public Hosting behavior. Preserved as historical context when `destination` becomes `unassigned`.
 	FolderBehaviorId int64 `url:"folder_behavior_id,omitempty" json:"folder_behavior_id,omitempty" path:"folder_behavior_id"`

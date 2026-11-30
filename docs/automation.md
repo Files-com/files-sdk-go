@@ -29,7 +29,7 @@ func (c *Client) List(params files_sdk.AutomationListParams, opts ...files_sdk.R
 func List(params files_sdk.AutomationListParams, opts ...files_sdk.RequestResponseOption) (*Iter, error)
 ```
 
-Returns this package's `*Iter`, which requests pages as iteration reaches them. `Iter.All()` yields `files_sdk.Automation` values, each with a nil error, followed by the error that stops the listing, if any.
+Returns this package's `*Iter`, which requests pages as iteration reaches them. `Iter.All()` yields each of this listing's `files_sdk.Automation` values as an `any` value, each with a nil error, followed by the error that stops the listing, if any.
 
 Parameters, `files_sdk.AutomationListParams`:
 
@@ -87,6 +87,81 @@ if err != nil {
 	return err
 }
 fmt.Println(result)
+```
+
+### ListApplicationActions
+
+`GET /automations/application_actions`
+
+List actions available for an Automation application
+
+```go
+func (c *Client) ListApplicationActions(params files_sdk.AutomationListApplicationActionsParams, opts ...files_sdk.RequestResponseOption) (*Iter, error)
+func ListApplicationActions(params files_sdk.AutomationListApplicationActionsParams, opts ...files_sdk.RequestResponseOption) (*Iter, error)
+```
+
+Returns this package's `*Iter`, which requests pages as iteration reaches them. `Iter.All()` yields each of this listing's `files_sdk.AutomationApplicationAction` values as an `any` value, each with a nil error, followed by the error that stops the listing, if any.
+
+Parameters, `files_sdk.AutomationListApplicationActionsParams`:
+
+| Field | Go type | API name | Required | Description |
+| --- | --- | --- | --- | --- |
+| `ApplicationKey` | `string` | `application_key` | yes | Application key returned by the Automation applications list. |
+| `PerPage` | `int64` | `per_page` | no | From the embedded `files_sdk.ListParams`: requests the number of results per page. Zero uses the API default. |
+| `Cursor` | `string` | `cursor` | no | From the embedded `files_sdk.ListParams`: starts the listing at an API cursor. Empty starts at the first page. |
+| `MaxPages` | `int64` | not sent | no | From the embedded `files_sdk.ListParams`. Its tags send nothing to the API. |
+
+Example:
+
+```go
+it, err := automation.ListApplicationActions(files_sdk.AutomationListApplicationActionsParams{
+	ApplicationKey: "application_key",
+})
+if err != nil {
+	return err
+}
+for item, err := range it.All() {
+	if err != nil {
+		return err
+	}
+	fmt.Println(item)
+}
+```
+
+### ListApplications
+
+`GET /automations/applications`
+
+List applications available in the Automation builder
+
+```go
+func (c *Client) ListApplications(params files_sdk.AutomationListApplicationsParams, opts ...files_sdk.RequestResponseOption) (*Iter, error)
+func ListApplications(params files_sdk.AutomationListApplicationsParams, opts ...files_sdk.RequestResponseOption) (*Iter, error)
+```
+
+Returns this package's `*Iter`, which requests pages as iteration reaches them. `Iter.All()` yields each of this listing's `files_sdk.AutomationApplication` values as an `any` value, each with a nil error, followed by the error that stops the listing, if any.
+
+Parameters, `files_sdk.AutomationListApplicationsParams`:
+
+| Field | Go type | API name | Required | Description |
+| --- | --- | --- | --- | --- |
+| `PerPage` | `int64` | `per_page` | no | From the embedded `files_sdk.ListParams`: requests the number of results per page. Zero uses the API default. |
+| `Cursor` | `string` | `cursor` | no | From the embedded `files_sdk.ListParams`: starts the listing at an API cursor. Empty starts at the first page. |
+| `MaxPages` | `int64` | not sent | no | From the embedded `files_sdk.ListParams`. Its tags send nothing to the API. |
+
+Example:
+
+```go
+it, err := automation.ListApplications(files_sdk.AutomationListApplicationsParams{})
+if err != nil {
+	return err
+}
+for item, err := range it.All() {
+	if err != nil {
+		return err
+	}
+	fmt.Println(item)
+}
 ```
 
 ### GetAuthoringSchema
@@ -364,6 +439,7 @@ if err != nil {
 | `Deleted` | `*bool` | `deleted` | Indicates if the automation has been deleted. |
 | `Description` | `string` | `description` | Description for the this Automation. |
 | `Definition` | `interface{}` | `definition` | Automation v2 graph definition. |
+| `ApplicationActions` | `interface{}` | `application_actions` | Normalized application action metadata keyed by pinned action fingerprint. |
 | `DestinationReplaceFrom` | `string` | `destination_replace_from` | If set, this string in the destination path will be replaced with the value in `destination_replace_to`. |
 | `DestinationReplaceTo` | `string` | `destination_replace_to` | If set, this string will replace the value `destination_replace_from` in the destination filename. You can use special patterns here. |
 | `Destinations` | `[]string` | `destinations` | Destination Paths |

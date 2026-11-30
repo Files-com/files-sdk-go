@@ -27,6 +27,8 @@ type Automation struct {
 	Description string `json:"description,omitempty" path:"description,omitempty" url:"description,omitempty"`
 	// Automation v2 graph definition.
 	Definition interface{} `json:"definition,omitempty" path:"definition,omitempty" url:"definition,omitempty"`
+	// Normalized application action metadata keyed by pinned action fingerprint.
+	ApplicationActions interface{} `json:"application_actions,omitempty" path:"application_actions,omitempty" url:"application_actions,omitempty"`
 	// If set, this string in the destination path will be replaced with the value in `destination_replace_to`.
 	DestinationReplaceFrom string `json:"destination_replace_from,omitempty" path:"destination_replace_from,omitempty" url:"destination_replace_from,omitempty"`
 	// If set, this string will replace the value `destination_replace_from` in the destination filename. You can use special patterns here.
@@ -188,6 +190,20 @@ type AutomationListParams struct {
 type AutomationFindParams struct {
 	// Automation ID. Required; sent in the request path.
 	Id int64 `url:"-,omitempty" json:"-,omitempty" path:"id"`
+}
+
+// AutomationListApplicationActionsParams contains the request parameters for GET /automations/application_actions.
+type AutomationListApplicationActionsParams struct {
+	// Application key returned by the Automation applications list. Required.
+	ApplicationKey string `url:"application_key" json:"application_key" path:"application_key"`
+	// ListParams controls cursor-based pagination: PerPage and Cursor are sent to the API, and MaxPages, which is not sent, limits the number of pages requested when positive; zero allows all pages.
+	ListParams
+}
+
+// AutomationListApplicationsParams contains the request parameters for GET /automations/applications.
+type AutomationListApplicationsParams struct {
+	// ListParams controls cursor-based pagination: PerPage and Cursor are sent to the API, and MaxPages, which is not sent, limits the number of pages requested when positive; zero allows all pages.
+	ListParams
 }
 
 // AutomationCreateParams contains the request parameters for POST /automations.

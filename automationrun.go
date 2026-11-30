@@ -51,6 +51,8 @@ type AutomationRun struct {
 	FailedOperations int64 `json:"failed_operations,omitempty" path:"failed_operations,omitempty" url:"failed_operations,omitempty"`
 	// Automation definition snapshot pinned by this run. For performance reasons, this is not provided when listing Automation runs.
 	Definition interface{} `json:"definition,omitempty" path:"definition,omitempty" url:"definition,omitempty"`
+	// Normalized application action metadata keyed by pinned action fingerprint.
+	ApplicationActions interface{} `json:"application_actions,omitempty" path:"application_actions,omitempty" url:"application_actions,omitempty"`
 	// Status and execution stage for each node in this run. For performance reasons, this is not provided when listing Automation runs.
 	NodeStates interface{} `json:"node_states,omitempty" path:"node_states,omitempty" url:"node_states,omitempty"`
 	// Execution status, timing, and bounded output summaries for each node. For performance reasons, this is not provided when listing Automation runs.

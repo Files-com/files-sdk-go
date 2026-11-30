@@ -131,3 +131,4 @@ fmt.Println(result)
 | `Username` | `string` | `username` | Username recorded when the revision was saved, when available. |
 | `ApiKeyId` | `int64` | `api_key_id` | ID of the API key used to save the revision, when available. |
 | `Definition` | `interface{}` | `definition` | Saved Automation v2 graph definition. Included when retrieving a single revision. |
+| `ApplicationActions` | `interface{}` | `application_actions` | Normalized application action metadata keyed by pinned action fingerprint. |

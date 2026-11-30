@@ -27,6 +27,8 @@ type AutomationVersion struct {
 	ApiKeyId int64 `json:"api_key_id,omitempty" path:"api_key_id,omitempty" url:"api_key_id,omitempty"`
 	// Saved Automation v2 graph definition. Included when retrieving a single revision.
 	Definition interface{} `json:"definition,omitempty" path:"definition,omitempty" url:"definition,omitempty"`
+	// Normalized application action metadata keyed by pinned action fingerprint.
+	ApplicationActions interface{} `json:"application_actions,omitempty" path:"application_actions,omitempty" url:"application_actions,omitempty"`
 }
 
 // Identifier returns the resource ID.
