@@ -571,7 +571,9 @@ func (d *DownloadStatus) recordTmpDownloadIdentity(file *os.File) error {
 	if err != nil {
 		return err
 	}
-	if d.tmpIdentity != nil && !os.SameFile(d.tmpIdentity, got) {
+	// A resumed file has been renamed since its identity was recorded, so, as
+	// in sameStagedFile, a different ID only counts on a volume that keeps IDs.
+	if d.tmpIdentity != nil && !os.SameFile(d.tmpIdentity, got) && volumeKeepsFileIDs(file) {
 		return fmt.Errorf("download: %w: %v", errTempDownloadReplaced, file.Name())
 	}
 	d.tmpIdentity = got

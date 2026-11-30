@@ -349,7 +349,8 @@ var errTempDownloadReplaced = errors.New("the temporary download file was replac
 // moved to a name that is random, and that is already a valid 8.3 name so NTFS
 // generates no second name for it. Nothing else can reach that name, which is
 // what makes comparing the file there with the one this download wrote
-// conclusive rather than a guess that nothing has changed since.
+// conclusive rather than a guess that nothing has changed since. A volume that
+// gives a renamed file a new ID cannot be compared this way (sameStagedFile).
 //
 // The claimed file lives inside a folder in the reserved namespace (see
 // tmpDownloadClaimContainer), so if this process stops between the claim and
@@ -372,7 +373,7 @@ func claimTmpDownload(tmp destinationPath, expected fs.FileInfo) (destinationPat
 		// back so a later run finds it, and report if even that fails.
 		return destinationPath{}, errors.Join(err, restoreTmpDownload(claimed, tmp))
 	}
-	if !os.SameFile(expected, got) {
+	if !sameStagedFile(expected, got, claimed) {
 		return destinationPath{}, errors.Join(
 			fmt.Errorf("download: %w: %v", errTempDownloadReplaced, tmp),
 			claimed.remove(),

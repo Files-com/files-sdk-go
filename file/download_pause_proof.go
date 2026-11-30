@@ -76,7 +76,7 @@ func observePausedIdentity(path destinationPath, expected fs.FileInfo) (bool, er
 	if err != nil {
 		return errors.Is(err, fs.ErrNotExist), err
 	}
-	if expected == nil || !os.SameFile(expected, got) || expected.Mode().Type() != got.Mode().Type() {
+	if !sameStagedFile(expected, got, path) || expected.Mode().Type() != got.Mode().Type() {
 		return true, fmt.Errorf("%w: %v", errTempDownloadReplaced, path)
 	}
 	return false, nil
@@ -223,7 +223,7 @@ func verifyPausedIdentity(path destinationPath, expected fs.FileInfo) error {
 	if err != nil {
 		return err
 	}
-	if expected == nil || !os.SameFile(expected, got) || expected.Mode().Type() != got.Mode().Type() {
+	if !sameStagedFile(expected, got, path) || expected.Mode().Type() != got.Mode().Type() {
 		return fmt.Errorf("%w: %v", errTempDownloadReplaced, path)
 	}
 	return nil
@@ -286,7 +286,7 @@ func verifyPausedChildren(a *boundPausedDownload, children map[string]fs.FileInf
 				continue
 			}
 			got, err := root.Lstat(entry.Name())
-			if err != nil || expected == nil || !os.SameFile(expected, got) || !got.Mode().IsRegular() {
+			if err != nil || !sameStagedFile(expected, got, a.container.withName(filepath.Join(a.container.name, entry.Name()))) || !got.Mode().IsRegular() {
 				readErr = errors.Join(readErr, err, errTempDownloadReplaced)
 			}
 		}
@@ -421,14 +421,15 @@ func claimPausedBoundDownload(tmp destinationPath, expected fs.FileInfo, recover
 	if err != nil || a == nil {
 		return nil, pauseProofError(errors.Join(err, errors.New("paused artifact has no matching proof")))
 	}
-	if expected != nil && !os.SameFile(expected, a.dataIdentity) {
+	if expected != nil && !sameStagedFile(expected, a.dataIdentity, a.data) {
 		if original != nil {
 			return nil, quarantinePausedCustody(original, errTempDownloadReplaced)
 		}
 		return nil, pauseProofError(errTempDownloadReplaced)
 	}
 	if original != nil {
-		if !os.SameFile(original.dataIdentity, a.dataIdentity) || !os.SameFile(original.proofIdentity, a.proofIdentity) || !os.SameFile(original.containerIdentity, a.containerIdentity) {
+		proof := a.container.withName(filepath.Join(a.container.name, boundPausedDownloadRecord))
+		if !sameStagedFile(original.dataIdentity, a.dataIdentity, a.data) || !sameStagedFile(original.proofIdentity, a.proofIdentity, proof) || !sameStagedFile(original.containerIdentity, a.containerIdentity, a.container) {
 			return nil, quarantinePausedCustody(original, errTempDownloadReplaced)
 		}
 		if original.binding != a.binding || checkpointLocalPath(original.data.String()) != checkpointLocalPath(tmp.String()) {

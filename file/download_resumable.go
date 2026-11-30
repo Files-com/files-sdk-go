@@ -72,7 +72,7 @@ func (d *DownloadStatus) bindingForStage(tmp destinationPath, expected os.FileIn
 		return nil
 	}
 	info, err := tmp.lstat()
-	if err != nil || !info.Mode().IsRegular() || expected == nil || !os.SameFile(info, expected) {
+	if err != nil || !info.Mode().IsRegular() || !sameStagedFile(expected, info, tmp) {
 		return nil
 	}
 	f.fileMutex.Lock()
