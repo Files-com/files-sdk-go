@@ -151,6 +151,12 @@ type MountParams struct {
 	// directories above it, must not be writable by other users, because they could
 	// then replace the cache's private storage.
 	//
+	// The directory belongs to one storage and remote root. Files kept offline, and
+	// saves that couldn't reach the storage, are kept there and uploaded when the
+	// drive mounts again, so mounting other storage with the same directory would
+	// upload them there. Without a directory, a default one named after the mount
+	// point is used, and saves aren't kept across restarts.
+	//
 	// Ignored if DiskCacheEnabled is set to false
 	DiskCachePath string
 
@@ -426,7 +432,10 @@ func newFsWithStorage(params MountParams, storage mountStorage, logger lib.Level
 		cache.Close()
 		return nil, fmt.Errorf("failed to create remote file system: %w", err)
 	}
-	remotefs.writeSessionDir = storage.write
+	// Without the disk cache, working copies stay in the mount's private storage.
+	if remotefs.writeSessionDir == "" {
+		remotefs.writeSessionDir = storage.write
+	}
 
 	localfs := newLocalFs(params, vfs, logger)
 

@@ -44,6 +44,10 @@ type fsNode struct {
 	// lists the folder, so it is atomic.
 	childPathsExpires atomic.Pointer[time.Time]
 
+	// listed is set once the folder was listed from the storage, so childPaths
+	// is its last listing.
+	listed atomic.Bool
+
 	// childPathsMutex synchronizes access to childPaths and their rebuilds.
 	childPathsMutex sync.Mutex
 
@@ -226,6 +230,7 @@ func (n *fsNode) updateChildPaths(buildChildPaths func(string) (map[string]struc
 	}
 
 	n.childPaths = childPaths
+	n.listed.Store(true)
 	expires := time.Now().Add(n.cacheTTL)
 	n.childPathsExpires.Store(&expires)
 	// infoExpires belongs to statusMu, like the other node info.
@@ -324,6 +329,18 @@ func (n *fsNode) hasActiveWriteSession() bool {
 	return n.writeSession != nil
 }
 
+// hasDeferredUpload reports whether the node's save waits for the storage. Its
+// working copy is then what the file is, without asking the storage.
+func (n *fsNode) hasDeferredUpload() bool {
+	session := n.getWriteSession()
+	if session == nil {
+		return false
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.uploadDeferred
+}
+
 func (n *fsNode) getWriteSession() *writeSession {
 	n.writeMu.Lock()
 	defer n.writeMu.Unlock()
@@ -347,6 +364,7 @@ func (n *fsNode) beginWriteSessionMutation(initialPath string, workingDir string
 			}
 
 			session.baselineSize = n.info.size
+			session.baselineMtime = n.info.modTime
 			session.currentSize = n.info.size
 			n.writeSession = session
 			n.downloadUri = ""
@@ -373,15 +391,55 @@ func (n *fsNode) beginWriteSessionMutation(initialPath string, workingDir string
 	}
 }
 
+// joinWriteSession adds fh to the node's write session, if it has one, under
+// the node's lock, so a close can't remove the session while fh joins it.
+func (n *fsNode) joinWriteSession(fh uint64) *writeSession {
+	n.writeMu.Lock()
+	defer n.writeMu.Unlock()
+	if n.writeSession != nil {
+		n.writeSession.addHandle(fh)
+	}
+	return n.writeSession
+}
+
+// clearWriteSession removes the session and its working copy once the file is
+// closed. A save waiting for the storage keeps its session until it is
+// uploaded.
 func (n *fsNode) clearWriteSession() error {
+	return n.removeWriteSession(false, nil)
+}
+
+// clearIdleWriteSession clears session like clearWriteSession, unless a handle
+// joined it or a change started since it was found idle.
+func (n *fsNode) clearIdleWriteSession(session *writeSession) error {
+	return n.removeWriteSession(false, session)
+}
+
+// discardWriteSession removes the session and its working copy, also a save
+// waiting for the storage, as when the file is deleted.
+func (n *fsNode) discardWriteSession() error {
+	return n.removeWriteSession(true, nil)
+}
+
+func (n *fsNode) removeWriteSession(discard bool, idle *writeSession) error {
 	n.writeMu.Lock()
 	session := n.writeSession
-	if session == nil {
+	if session == nil || (idle != nil && session != idle) {
 		n.writeMu.Unlock()
 		return nil
 	}
 
 	session.mu.Lock()
+	if idle != nil && (len(session.handles) > 0 || session.mutationCount > 0) {
+		session.mu.Unlock()
+		n.writeMu.Unlock()
+		return nil
+	}
+	if session.uploadDeferred && !discard {
+		session.mu.Unlock()
+		n.writeMu.Unlock()
+		return nil
+	}
 	if session.renaming {
 		// Release must not wait for a remote move. Keep the session attached so
 		// Rename can finish its path transition, then clean it up afterward.
@@ -589,7 +647,13 @@ func (n *fsNode) writeSessionStartUpload(cancel context.CancelFunc, transfer *tr
 	session.upload = upload
 	session.uploading = true
 	session.finalizing = true
-	session.uploadPathFixed = false
+	session.uploadGeneration = session.generation
+	// A save waiting for the storage keeps the destination its deferral set:
+	// a file already on the storage is moved there by a rename, not left
+	// behind.
+	if !session.uploadDeferred {
+		session.uploadPathFixed = false
+	}
 	session.cond.Broadcast()
 	return upload, true
 }
@@ -605,13 +669,50 @@ func (n *fsNode) writeSessionFinishUpload(size int64, err error) bool {
 	session.mu.Lock()
 	upload := session.upload
 	if err == nil {
-		session.currentSize = size
-		session.dirty = false
+		// A change made while the file uploaded waits for the next upload.
+		if session.generation == session.uploadGeneration {
+			session.currentSize = size
+			session.dirty = false
+		}
 		session.remoteCommitted = true
 		session.lastUploadErr = nil
+		session.uploadDeferred = false
 	} else {
 		session.lastUploadErr = err
+		session.uploadDeferred = false
 	}
+	session.uploading = false
+	session.finalizing = false
+	session.upload = nil
+	session.cond.Broadcast()
+	session.mu.Unlock()
+
+	if upload != nil {
+		upload.closeDone()
+	}
+	return true
+}
+
+// writeSessionDeferUpload ends an upload that failed because the storage
+// couldn't be reached. The session keeps the saved content, stays writable,
+// and waits for a retry. A new file isn't on the storage, so a rename before
+// the retry changes where it uploads. A file that is on the storage keeps
+// uploading to its path, and a rename moves it on the storage first.
+func (n *fsNode) writeSessionDeferUpload(newFile bool) bool {
+	n.writeMu.Lock()
+	session := n.writeSession
+	n.writeMu.Unlock()
+	if session == nil {
+		return false
+	}
+
+	session.mu.Lock()
+	upload := session.upload
+	session.dirty = true
+	session.lastUploadErr = nil
+	session.uploadDeferred = true
+	session.deferredGeneration = session.uploadGeneration
+	session.uploadPathFixed = !newFile
 	session.uploading = false
 	session.finalizing = false
 	session.upload = nil

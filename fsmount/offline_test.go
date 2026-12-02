@@ -12,7 +12,9 @@ import (
 	"io"
 	iofs "io/fs"
 	"net/http"
+	"os"
 	path_lib "path"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -193,6 +195,20 @@ func (s *offlineStorage) list(ctx context.Context, path string) (remoteFileIter,
 	return &offlineListIter{ctx: ctx, files: items, pause: s.listPause[path], broken: s.listBreak[path]}, nil
 }
 
+func (s *offlineStorage) remove(path string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.down {
+		return errOfflineTestUnreachable
+	}
+	for name := range s.files {
+		if name == path || strings.HasPrefix(name, path+"/") {
+			delete(s.files, name)
+		}
+	}
+	return nil
+}
+
 func (s *offlineStorage) move(from, to string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -247,6 +263,9 @@ func (s *offlineStorage) backend() *fakeRemoteBackend {
 		moveFunc: func(params files_sdk.FileMoveParams, _ ...files_sdk.RequestResponseOption) (files_sdk.FileAction, error) {
 			return files_sdk.FileAction{}, s.move(params.Path, params.Destination)
 		},
+		deleteFunc: func(params files_sdk.FileDeleteParams, _ ...files_sdk.RequestResponseOption) error {
+			return s.remove(params.Path)
+		},
 		downloadRangeFunc: func(params files_sdk.FileDownloadParams, requested cache.ByteRange, _ ...files_sdk.RequestResponseOption) (remoteRangeResponse, error) {
 			content, err := s.content(params)
 			if err != nil {
@@ -269,6 +288,13 @@ func (s *offlineStorage) backend() *fakeRemoteBackend {
 			}
 			_, err = files_sdk.BuildResponse(&http.Response{StatusCode: http.StatusOK, ContentLength: int64(len(content)), Body: io.NopCloser(bytes.NewReader(content))}, opts...)
 			return params.File, err
+		},
+		downloadToFileFunc: func(params files_sdk.FileDownloadParams, filePath string, _ ...files_sdk.RequestResponseOption) (files_sdk.File, error) {
+			content, err := s.content(params)
+			if err != nil {
+				return files_sdk.File{}, err
+			}
+			return files_sdk.File{Path: params.Path, Size: int64(len(content))}, os.WriteFile(filePath, content, 0o600)
 		},
 	}
 }
@@ -1301,6 +1327,79 @@ func TestOfflineSlowListingIsNotTakenForNoStorage(t *testing.T) {
 	}
 	if !fs.offline.unreachable() {
 		t.Fatal("storage that didn't answer isn't known to be unreachable")
+	}
+}
+
+// readdirNames lists path the way an app does, asking the storage again.
+func readdirNames(fs *RemoteFs, path string) ([]string, int) {
+	errc, fh := fs.Opendir(path)
+	if errc != 0 {
+		return nil, errc
+	}
+	defer fs.Releasedir(path, fh)
+	node, _ := fs.vfs.fetch(path)
+	node.expireInfo()
+	node.childPathsExpires.Store(nil)
+	var names []string
+	errc = fs.Readdir(path, func(name string, _ *fuse.Stat_t, _ int64) bool {
+		if name != "." && name != ".." {
+			names = append(names, name)
+		}
+		return true
+	}, 0, fh)
+	sort.Strings(names)
+	return names, errc
+}
+
+func TestOfflineFolderNotKeptShowsItsLastListing(t *testing.T) {
+	timeout := offlineRemoteTimeout
+	offlineRemoteTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { offlineRemoteTimeout = timeout })
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha", "/other/b.txt": "bravo"})
+	fs := newOfflineTestFs(t, storage)
+	if names, errc := readdirNames(fs, "/docs"); errc != 0 || !slices.Equal(names, []string{"a.txt"}) {
+		t.Fatalf("/docs lists %v, errno %d", names, errc)
+	}
+
+	// The storage stops answering.
+	storage.with(func() {
+		for _, path := range []string{"/", "/docs", "/other"} {
+			storage.listPause[path] = offlinePause{before: 0, pause: 10 * time.Second}
+		}
+	})
+	started := time.Now()
+	if names, errc := readdirNames(fs, "/docs"); errc != 0 || !slices.Equal(names, []string{"a.txt"}) {
+		t.Fatalf("/docs lists %v, errno %d without the storage, want its last listing", names, errc)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("listing /docs without the storage took %v", elapsed)
+	}
+	// Looking up a file asks the storage about its folder first.
+	if node, ok := fs.vfs.fetch("/docs/a.txt"); ok {
+		node.expireInfo()
+	}
+	if node, ok := fs.vfs.fetch("/docs"); ok {
+		node.expireInfo()
+	}
+	var stat fuse.Stat_t
+	if errc := fs.Getattr("/docs/a.txt", &stat, ^uint64(0)); errc != 0 {
+		t.Fatalf("Getattr(/docs/a.txt) without the storage: errno %d", errc)
+	}
+	// A folder never listed fails right away.
+	started = time.Now()
+	if names, errc := readdirNames(fs, "/other"); errc == 0 {
+		t.Fatalf("/other lists %v without the storage, want an error", names)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("listing /other without the storage took %v", elapsed)
+	}
+
+	// The storage answers again.
+	storage.with(func() { clear(storage.listPause) })
+	storage.set("/docs/c.txt", "charlie")
+	fs.offline.markReachable()
+	if names, errc := readdirNames(fs, "/docs"); errc != 0 || !slices.Equal(names, []string{"a.txt", "c.txt"}) {
+		t.Fatalf("/docs lists %v, errno %d once the storage answers, want a.txt and c.txt", names, errc)
 	}
 }
 

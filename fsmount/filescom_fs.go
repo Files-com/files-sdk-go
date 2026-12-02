@@ -239,12 +239,22 @@ func (fs *Filescomfs) Rename(oldpath string, newpath string) (errc int) {
 		// oldpath = /var/folders/xx/xx/T/filescomfs-xxxxxx/filename.txt
 		// newpath = /remote/path/filename.txt
 		oldFq := fs.local.fqPath(oldpath)
-		if err := fs.remote.uploadFile(oldFq, newpath); err != nil {
+		// A save of the replaced file that waits for the storage mustn't upload
+		// over the new version, so it is held and then dropped.
+		replaced, _ := fs.vfs.fetch(newpath)
+		release := fs.remote.holdRetries(replaced)
+		waiting, err := fs.remote.uploadForRename(oldFq, newpath, replaced)
+		if err != nil {
+			release()
 			errc = -fuse.EIO
 			fs.log.Error("Filescomfs: Rename: error uploading file from local to remote: oldpath=%v, newpath=%v, err=%v, errc=%v", oldpath, newpath, err, errc)
 			return errc
 		}
-		fs.vfs.rename(oldpath, newpath)
+		if !waiting {
+			fs.remote.dropReplacedSave(replaced, nil)
+			fs.vfs.rename(oldpath, newpath)
+		}
+		release()
 		errc = fs.local.Unlink(oldpath)
 		fs.log.Trace("Filescomfs: Rename: finished unlink after upload: oldpath=%v, newpath=%v, errc=%v", oldpath, newpath, errc)
 		return errc
@@ -278,14 +288,19 @@ func (fs *Filescomfs) Rename(oldpath string, newpath string) (errc int) {
 		// a best effort has been made to ensure that any active upload has finalized
 		// before proceeding with the download
 		fqNew := fs.local.fqPath(newpath)
-		err := fs.remote.downloadFile(oldpath, fqNew, fs.remote.localPath(newpath))
+		err := fs.remote.downloadForRename(oldpath, fqNew, fs.remote.localPath(newpath))
 		if err != nil {
 			// if the file is not found on the remote, create an empty file locally to satisfy the rename
 			if files_sdk.IsNotExist(err) {
 				fs.log.Debug("Filescomfs: Rename: file not found on remote when downloading during rename: oldpath=%v, newpath=%v, err=%v", oldpath, newpath, err)
 				errc = 0 // treat as success because the source would have been deleted by the rename anyway
-				if _, err := os.Create(fqNew); err != nil {
-					// create an empty file to satisfy the rename
+				// create an empty file to satisfy the rename, and close it so
+				// Windows can delete it later
+				f, err := os.Create(fqNew)
+				if err == nil {
+					err = f.Close()
+				}
+				if err != nil {
 					errc = -fuse.EIO
 					fs.log.Error("Filescomfs: Rename: error creating empty file after source not found on remote during rename: oldpath=%v, newpath=%v, err=%v, errc=%v", oldpath, newpath, err, errc)
 					return errc
@@ -296,11 +311,9 @@ func (fs *Filescomfs) Rename(oldpath string, newpath string) (errc int) {
 			fs.log.Error("Filescomfs: Rename: error downloading file from remote to local: oldpath=%v, newpath=%v, err=%v, errc=%v", oldpath, newpath, err, errc)
 			return errc
 		}
-		fs.vfs.rename(oldpath, newpath)
-
 		// rename removes the node from the vfs, so calling Unlink will return ENOENT
 		// so issue the delete directly
-		errc = fs.remote.delete(oldpath)
+		errc = fs.remote.deleteMovedOut(oldpath, fs.vfs.rename(oldpath, newpath))
 		fs.log.Trace("Filescomfs: Rename: finished unlink after download: oldpath=%v, newpath=%v, errc=%v", oldpath, newpath, errc)
 		return errc
 	}

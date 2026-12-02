@@ -1,0 +1,1467 @@
+//go:build linux || windows
+
+package fsmount
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	iofs "io/fs"
+	"os"
+	path_lib "path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	files_sdk "github.com/Files-com/files-sdk-go/v3"
+	"github.com/Files-com/files-sdk-go/v3/fsmount/internal/cache/disk"
+	"github.com/Files-com/files-sdk-go/v3/lib"
+	"github.com/winfsp/cgofuse/fuse"
+)
+
+// newPendingTestFs builds a mount over storage with its disk cache in
+// cacheDir. Uploads go to storage and fail while it is down. Building a second
+// one on the same cacheDir is a restart. The returned stop is the unmount.
+func newPendingTestFs(t *testing.T, storage *offlineStorage, cacheDir string) (*RemoteFs, func()) {
+	t.Helper()
+	fs, vfs, _ := newTestRemoteFs(t)
+	cacheStore, err := disk.NewDiskCache(cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs.cacheStore = cacheStore
+	fs.backend = storage.backend()
+	fs.uploadWorkingCopy = func(_ context.Context, node *fsNode, path string, reader uploadWorkingCopyReader, mtime time.Time, _ uint64) (uploadedFileMetadata, error) {
+		if captured, _ := node.captureUploadPathAndRef(); captured != "" {
+			path = captured
+		}
+		data, err := io.ReadAll(reader)
+		if err != nil {
+			return uploadedFileMetadata{}, err
+		}
+		storage.mu.Lock()
+		defer storage.mu.Unlock()
+		if storage.down {
+			return uploadedFileMetadata{}, errOfflineTestUnreachable
+		}
+		storage.files[path] = data
+		return testUploadedMetadata(int64(len(data)), mtime), nil
+	}
+	keeper, err := newOfflineKeeper(fs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs.offline = keeper
+	pending, err := newPendingUploads(fs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs.pending = pending
+	fs.writeSessionDir = pending.dir
+	pending.restore()
+	keeper.start()
+	pending.start()
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			fs.stopWebSync()
+			pending.close()
+			keeper.close()
+			fs.closeRangeDownloads()
+			vfs.destroy()
+			cacheStore.StopMaintenance()
+			_ = cacheStore.Close()
+		})
+	}
+	t.Cleanup(stop)
+	return fs, stop
+}
+
+func saveMountFile(t *testing.T, fs *RemoteFs, path string, ofst int64, content string, create bool) int {
+	t.Helper()
+	var errc int
+	var fh uint64
+	if create {
+		errc, fh = fs.Create(path, fuse.O_RDWR|fuse.O_CREAT, 0o644)
+	} else {
+		errc, fh = fs.Open(path, fuse.O_RDWR)
+	}
+	if errc != 0 {
+		t.Fatalf("opening %s: errno %d", path, errc)
+	}
+	if n := fs.Write(path, []byte(content), ofst, fh); n != len(content) {
+		t.Fatalf("Write %s returned %d", path, n)
+	}
+	return fs.Release(path, fh)
+}
+
+func storedContent(storage *offlineStorage, path string) (string, bool) {
+	storage.mu.Lock()
+	defer storage.mu.Unlock()
+	content, ok := storage.files[path]
+	return string(content), ok
+}
+
+func pendingRecords(t *testing.T, fs *RemoteFs) []pendingRecord {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(fs.pending.dir, "*"+pendingRecordSuffix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := make([]pendingRecord, 0, len(matches))
+	for _, match := range matches {
+		data, err := os.ReadFile(match)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record pendingRecord
+		if err := json.Unmarshal(data, &record); err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, record)
+	}
+	return records
+}
+
+// pendingRecordCount counts the records without reading them, so a retry can
+// remove them meanwhile.
+func pendingRecordCount(t *testing.T, fs *RemoteFs) int {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(fs.pending.dir, "*"+pendingRecordSuffix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(matches)
+}
+
+func waitUntil(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !done() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting until %s", what)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// storageAnswersAgain brings the storage back the way the mount notices it.
+func storageAnswersAgain(fs *RemoteFs, storage *offlineStorage) {
+	storage.setDown(false)
+	fs.offline.markUnreachable()
+	fs.offline.markReachable()
+}
+
+func TestPendingSavesAreUploadedWhenTheStorageAnswersAgain(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	if got := readMountFile(t, fs, "/docs/a.txt"); got != "alpha" {
+		t.Fatalf("a.txt = %q", got)
+	}
+
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/a.txt", 5, " edited", false); errc != 0 {
+		t.Fatalf("saving a.txt offline: errno %d", errc)
+	}
+	if errc := saveMountFile(t, fs, "/docs/new.txt", 0, "made offline", true); errc != 0 {
+		t.Fatalf("saving new.txt offline: errno %d", errc)
+	}
+	if got := readMountFile(t, fs, "/docs/a.txt"); got != "alpha edited" {
+		t.Fatalf("a.txt offline = %q", got)
+	}
+	// A file whose save waits can be saved again.
+	if errc := saveMountFile(t, fs, "/docs/new.txt", 12, " twice", false); errc != 0 {
+		t.Fatalf("saving new.txt again offline: errno %d", errc)
+	}
+	if got := readMountFile(t, fs, "/docs/new.txt"); got != "made offline twice" {
+		t.Fatalf("new.txt offline = %q", got)
+	}
+	if records := pendingRecords(t, fs); len(records) != 2 {
+		t.Fatalf("records = %+v, want 2", records)
+	}
+	if got, _ := storedContent(storage, "/docs/a.txt"); got != "alpha" {
+		t.Fatalf("storage got a.txt = %q while down", got)
+	}
+
+	storageAnswersAgain(fs, storage)
+	waitUntil(t, "both saves are uploaded", func() bool {
+		a, _ := storedContent(storage, "/docs/a.txt")
+		n, _ := storedContent(storage, "/docs/new.txt")
+		return a == "alpha edited" && n == "made offline twice"
+	})
+	waitUntil(t, "the saves' records and working copies are removed", func() bool {
+		entries, err := os.ReadDir(fs.pending.dir)
+		return err == nil && len(entries) == 0
+	})
+}
+
+func TestWaitingSaveOpensAfterItsInfoExpires(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/new.txt", 0, "made offline", true); errc != 0 {
+		t.Fatalf("saving new.txt offline: errno %d", errc)
+	}
+	// Later in the outage, what the drive knows of the file and its folder is
+	// out of date.
+	for _, path := range []string{"/docs/new.txt", "/docs"} {
+		node, _ := fs.vfs.fetch(path)
+		node.expireInfo()
+	}
+	if got := readMountFile(t, fs, "/docs/new.txt"); got != "made offline" {
+		t.Fatalf("new.txt = %q", got)
+	}
+}
+
+func TestSaveTheStorageDoesNotAnswerWaitsRightAway(t *testing.T) {
+	timeout := offlineRemoteTimeout
+	offlineRemoteTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { offlineRemoteTimeout = timeout })
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	// The storage never answers.
+	var attempts atomic.Int32
+	fs.uploadWorkingCopy = func(ctx context.Context, _ *fsNode, _ string, _ uploadWorkingCopyReader, _ time.Time, _ uint64) (uploadedFileMetadata, error) {
+		attempts.Add(1)
+		<-ctx.Done()
+		return uploadedFileMetadata{}, ctx.Err()
+	}
+
+	started := time.Now()
+	if errc := saveMountFile(t, fs, "/docs/new.txt", 0, "made offline", true); errc != 0 {
+		t.Fatalf("saving new.txt: errno %d", errc)
+	}
+	if took := time.Since(started); took > 5*time.Second {
+		t.Fatalf("the save took %v", took)
+	}
+	if got := readMountFile(t, fs, "/docs/new.txt"); got != "made offline" {
+		t.Fatalf("new.txt = %q", got)
+	}
+	// While the storage hasn't answered, the next save waits without trying.
+	if errc := saveMountFile(t, fs, "/docs/other.txt", 0, "also offline", true); errc != 0 {
+		t.Fatalf("saving other.txt: errno %d", errc)
+	}
+	if n := attempts.Load(); n != 1 {
+		t.Fatalf("the storage was asked %d times, want once", n)
+	}
+	if n := pendingRecordCount(t, fs); n != 2 {
+		t.Fatalf("%d records, want 2", n)
+	}
+}
+
+func TestPendingSaveIsUploadedAfterARestart(t *testing.T) {
+	cacheDir := privateTempDir(t)
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	first, stopFirst := newPendingTestFs(t, storage, cacheDir)
+	// Keeping the folder offline lets the drive mount without the storage.
+	if err := first.KeepOffline("/docs", true); err != nil {
+		t.Fatal(err)
+	}
+	waitForStates(t, first, map[string]OfflineState{"/docs": OfflineKept})
+	storage.setDown(true)
+	if errc := saveMountFile(t, first, "/docs/new.txt", 0, "made offline", true); errc != 0 {
+		t.Fatalf("saving new.txt offline: errno %d", errc)
+	}
+	stopFirst()
+
+	second, _ := newPendingTestFs(t, storage, cacheDir)
+	if err := second.Validate(); err != nil {
+		t.Fatalf("mounting without the storage after the restart: %v", err)
+	}
+	if got := readMountFile(t, second, "/docs/new.txt"); got != "made offline" {
+		t.Fatalf("new.txt after the restart = %q", got)
+	}
+	if _, ok := storedContent(storage, "/docs/new.txt"); ok {
+		t.Fatal("new.txt was uploaded while the storage was down")
+	}
+
+	storageAnswersAgain(second, storage)
+	waitUntil(t, "the save is uploaded", func() bool {
+		got, _ := storedContent(storage, "/docs/new.txt")
+		return got == "made offline"
+	})
+	waitUntil(t, "the save's record is removed", func() bool {
+		return pendingRecordCount(t, second) == 0
+	})
+}
+
+func TestRestartDuringAnEditUploadsTheLastSave(t *testing.T) {
+	cacheDir := privateTempDir(t)
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	first, stopFirst := newPendingTestFs(t, storage, cacheDir)
+	readMountFile(t, first, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, first, "/docs/new.txt", 0, "first save", true); errc != 0 {
+		t.Fatalf("saving new.txt offline: errno %d", errc)
+	}
+	// The file is edited again, and the mount stops before the edit is saved.
+	errc, fh := first.Open("/docs/new.txt", fuse.O_RDWR)
+	if errc != 0 {
+		t.Fatalf("Open: errno %d", errc)
+	}
+	if n := first.Write("/docs/new.txt", []byte("XX"), 0, fh); n != 2 {
+		t.Fatalf("Write returned %d", n)
+	}
+	stopFirst()
+
+	second, _ := newPendingTestFs(t, storage, cacheDir)
+	if got := readMountFile(t, second, "/docs/new.txt"); got != "first save" {
+		t.Fatalf("new.txt after the restart = %q, want the last save", got)
+	}
+	storageAnswersAgain(second, storage)
+	waitUntil(t, "the last save is uploaded", func() bool {
+		got, _ := storedContent(storage, "/docs/new.txt")
+		return got == "first save"
+	})
+}
+
+func TestRenamedPendingSaveIsUploadedUnderItsNewName(t *testing.T) {
+	cacheDir := privateTempDir(t)
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	first, stopFirst := newPendingTestFs(t, storage, cacheDir)
+	readMountFile(t, first, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, first, "/docs/draft.txt", 0, "made offline", true); errc != 0 {
+		t.Fatalf("saving draft.txt offline: errno %d", errc)
+	}
+	if errc := first.Rename("/docs/draft.txt", "/docs/final.txt"); errc != 0 {
+		t.Fatalf("Rename: errno %d", errc)
+	}
+	if records := pendingRecords(t, first); len(records) != 1 || records[0].Path != "/docs/final.txt" {
+		t.Fatalf("records = %+v, want final.txt", records)
+	}
+	stopFirst()
+
+	second, _ := newPendingTestFs(t, storage, cacheDir)
+	storageAnswersAgain(second, storage)
+	waitUntil(t, "the save is uploaded", func() bool {
+		got, _ := storedContent(storage, "/docs/final.txt")
+		return got == "made offline"
+	})
+	if _, ok := storedContent(storage, "/docs/draft.txt"); ok {
+		t.Fatal("the save was uploaded under its old name")
+	}
+}
+
+func TestRenameOverAPendingSaveReplacesIt(t *testing.T) {
+	cacheDir := privateTempDir(t)
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	first, stopFirst := newPendingTestFs(t, storage, cacheDir)
+	readMountFile(t, first, "/docs/a.txt")
+	storage.setDown(true)
+	// An app saves a file twice offline, the second time to a temporary file
+	// that it renames over the first.
+	if errc := saveMountFile(t, first, "/docs/report.txt", 0, "first version", true); errc != 0 {
+		t.Fatalf("first save: errno %d", errc)
+	}
+	if errc := saveMountFile(t, first, "/docs/report.tmp", 0, "second version", true); errc != 0 {
+		t.Fatalf("second save: errno %d", errc)
+	}
+	if errc := first.Rename("/docs/report.tmp", "/docs/report.txt"); errc != 0 {
+		t.Fatalf("Rename: errno %d", errc)
+	}
+	if records := pendingRecords(t, first); len(records) != 1 || records[0].Path != "/docs/report.txt" {
+		t.Fatalf("records = %+v, want only the renamed save", records)
+	}
+	stopFirst()
+
+	second, _ := newPendingTestFs(t, storage, cacheDir)
+	storageAnswersAgain(second, storage)
+	waitUntil(t, "the second version is uploaded", func() bool {
+		got, _ := storedContent(storage, "/docs/report.txt")
+		return got == "second version"
+	})
+}
+
+func TestRenamedPendingSaveOfAStoredFileMovesItOnTheStorage(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/a.txt", 5, " edited", false); errc != 0 {
+		t.Fatalf("saving a.txt offline: errno %d", errc)
+	}
+	// The file is on the storage, so renaming it needs the storage.
+	if errc := fs.Rename("/docs/a.txt", "/docs/b.txt"); errc == 0 {
+		t.Fatal("a stored file was renamed while the storage was down")
+	}
+
+	storage.setDown(false)
+	if errc := fs.Rename("/docs/a.txt", "/docs/b.txt"); errc != 0 {
+		t.Fatalf("Rename: errno %d", errc)
+	}
+	if records := pendingRecords(t, fs); len(records) != 1 || records[0].Path != "/docs/b.txt" {
+		t.Fatalf("records = %+v, want b.txt", records)
+	}
+	fs.pending.kick()
+	waitUntil(t, "the save is uploaded under the new name", func() bool {
+		got, _ := storedContent(storage, "/docs/b.txt")
+		return got == "alpha edited"
+	})
+	if _, ok := storedContent(storage, "/docs/a.txt"); ok {
+		t.Fatal("the old name is still on the storage")
+	}
+}
+
+func TestPendingSavesMoveWithTheirFolder(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/a.txt", 5, " edited", false); errc != 0 {
+		t.Fatalf("saving a.txt offline: errno %d", errc)
+	}
+	if errc := saveMountFile(t, fs, "/docs/new.txt", 0, "made offline", true); errc != 0 {
+		t.Fatalf("saving new.txt offline: errno %d", errc)
+	}
+
+	// The storage answers again, and the folder is renamed before the saves
+	// are retried.
+	storage.setDown(false)
+	if errc := fs.Rename("/docs", "/papers"); errc != 0 {
+		t.Fatalf("Rename: errno %d", errc)
+	}
+	fs.pending.kick()
+	waitUntil(t, "the saves are uploaded under the new folder", func() bool {
+		a, _ := storedContent(storage, "/papers/a.txt")
+		n, _ := storedContent(storage, "/papers/new.txt")
+		return a == "alpha edited" && n == "made offline"
+	})
+	for _, path := range []string{"/docs/a.txt", "/docs/new.txt"} {
+		if _, ok := storedContent(storage, path); ok {
+			t.Fatalf("%s is on the storage under the old folder", path)
+		}
+	}
+}
+
+func TestEditDuringARetryIsUploaded(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/new.txt", 0, "first", true); errc != 0 {
+		t.Fatalf("saving new.txt offline: errno %d", errc)
+	}
+
+	// The storage answers again, and an app edits the file while its save is
+	// being retried.
+	storage.setDown(false)
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	upload := fs.uploadWorkingCopy
+	fs.uploadWorkingCopy = func(ctx context.Context, node *fsNode, path string, reader uploadWorkingCopyReader, mtime time.Time, fh uint64) (uploadedFileMetadata, error) {
+		once.Do(func() {
+			close(started)
+			<-release
+		})
+		return upload(ctx, node, path, reader, mtime, fh)
+	}
+	fs.pending.kick()
+	<-started
+	saved := make(chan int, 1)
+	go func() { saved <- saveMountFile(t, fs, "/docs/new.txt", 0, "second", false) }()
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	if errc := <-saved; errc != 0 {
+		t.Fatalf("saving the edit: errno %d", errc)
+	}
+	waitUntil(t, "the edit is uploaded", func() bool {
+		got, _ := storedContent(storage, "/docs/new.txt")
+		return got == "second"
+	})
+}
+
+func TestRenameDuringARetryOfAStoredFileMovesItOnTheStorage(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/a.txt", 5, " edited", false); errc != 0 {
+		t.Fatalf("saving a.txt offline: errno %d", errc)
+	}
+
+	// The storage answers again, and the file is renamed while its save is
+	// being retried.
+	storage.setDown(false)
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	upload := fs.uploadWorkingCopy
+	fs.uploadWorkingCopy = func(ctx context.Context, node *fsNode, path string, reader uploadWorkingCopyReader, mtime time.Time, fh uint64) (uploadedFileMetadata, error) {
+		once.Do(func() {
+			close(started)
+			<-release
+		})
+		return upload(ctx, node, path, reader, mtime, fh)
+	}
+	fs.pending.kick()
+	<-started
+	renamed := make(chan int, 1)
+	go func() { renamed <- fs.Rename("/docs/a.txt", "/docs/b.txt") }()
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	if errc := <-renamed; errc != 0 {
+		t.Fatalf("Rename: errno %d", errc)
+	}
+	waitUntil(t, "the edit is on the storage under the new name", func() bool {
+		got, _ := storedContent(storage, "/docs/b.txt")
+		return got == "alpha edited"
+	})
+	if _, ok := storedContent(storage, "/docs/a.txt"); ok {
+		t.Fatal("the old name is still on the storage")
+	}
+}
+
+func TestDeletingAnEditedFileOfflineDeletesItFromTheStorage(t *testing.T) {
+	shortOfflineTimeout(t)
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/a.txt", 5, " edited", false); errc != 0 {
+		t.Fatalf("saving a.txt offline: errno %d", errc)
+	}
+	if errc := fs.Unlink("/docs/a.txt"); errc != 0 {
+		t.Fatalf("Unlink while the storage is down: errno %d", errc)
+	}
+	if n := pendingRecordCount(t, fs); n != 0 {
+		t.Fatalf("%d save records after the delete, want none", n)
+	}
+
+	// The storage still has the version a.txt was before the edit.
+	storageAnswersAgain(fs, storage)
+	waitUntil(t, "a.txt is deleted from the storage", func() bool {
+		_, ok := storedContent(storage, "/docs/a.txt")
+		return !ok
+	})
+}
+
+func TestFolderRenameDuringARetryMovesTheSaveWithIt(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/a.txt", 5, " edited", false); errc != 0 {
+		t.Fatalf("saving a.txt offline: errno %d", errc)
+	}
+
+	// The storage answers again, and the folder is renamed while the save is
+	// being retried.
+	storage.setDown(false)
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	upload := fs.uploadWorkingCopy
+	fs.uploadWorkingCopy = func(ctx context.Context, node *fsNode, path string, reader uploadWorkingCopyReader, mtime time.Time, fh uint64) (uploadedFileMetadata, error) {
+		once.Do(func() {
+			close(started)
+			<-release
+		})
+		return upload(ctx, node, path, reader, mtime, fh)
+	}
+	fs.pending.kick()
+	<-started
+	renamed := make(chan int, 1)
+	go func() { renamed <- fs.Rename("/docs", "/papers") }()
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	if errc := <-renamed; errc != 0 {
+		t.Fatalf("Rename: errno %d", errc)
+	}
+	waitUntil(t, "the edit is on the storage under the new folder", func() bool {
+		got, _ := storedContent(storage, "/papers/a.txt")
+		return got == "alpha edited"
+	})
+	if _, ok := storedContent(storage, "/docs/a.txt"); ok {
+		t.Fatal("the old folder is back on the storage")
+	}
+}
+
+func shortOfflineTimeout(t *testing.T) {
+	timeout := offlineRemoteTimeout
+	offlineRemoteTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { offlineRemoteTimeout = timeout })
+}
+
+func waitingDeleteCount(t *testing.T, fs *RemoteFs) int {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(fs.pending.dir, "*"+pendingDeleteSuffix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(matches)
+}
+
+func TestDeleteWhileTheStorageIsDownWaitsForIt(t *testing.T) {
+	shortOfflineTimeout(t)
+	cacheDir := privateTempDir(t)
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha", "/docs/b.txt": "bravo"})
+	first, stopFirst := newPendingTestFs(t, storage, cacheDir)
+	readMountFile(t, first, "/docs/a.txt")
+	storage.setDown(true)
+	started := time.Now()
+	if errc := first.Unlink("/docs/b.txt"); errc != 0 {
+		t.Fatalf("Unlink while the storage is down: errno %d", errc)
+	}
+	if took := time.Since(started); took > 5*time.Second {
+		t.Fatalf("the delete took %v", took)
+	}
+	if _, ok := first.vfs.fetch("/docs/b.txt"); ok {
+		t.Fatal("b.txt still shows after it was deleted")
+	}
+	stopFirst()
+
+	second, _ := newPendingTestFs(t, storage, cacheDir)
+	storageAnswersAgain(second, storage)
+	waitUntil(t, "b.txt is deleted from the storage", func() bool {
+		_, ok := storedContent(storage, "/docs/b.txt")
+		return !ok
+	})
+	waitUntil(t, "the delete's record is removed", func() bool { return waitingDeleteCount(t, second) == 0 })
+	if got, _ := storedContent(storage, "/docs/a.txt"); got != "alpha" {
+		t.Fatalf("a.txt = %q", got)
+	}
+}
+
+func TestDeletedFileStaysHiddenUntilItsDeleteRuns(t *testing.T) {
+	shortOfflineTimeout(t)
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha", "/docs/b.txt": "bravo"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := fs.Unlink("/docs/b.txt"); errc != 0 {
+		t.Fatalf("Unlink: errno %d", errc)
+	}
+	// The storage answers again before the delete is retried.
+	storage.setDown(false)
+	childPaths, err := fs.listDirContext(context.Background(), "/docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(childNames(childPaths), ","); got != "a.txt" {
+		t.Fatalf("/docs lists %q, want a.txt", got)
+	}
+	fs.pending.kick()
+	waitUntil(t, "b.txt is deleted from the storage", func() bool {
+		_, ok := storedContent(storage, "/docs/b.txt")
+		return !ok
+	})
+}
+
+func TestWaitingDeleteKeepsAFileChangedOnTheStorage(t *testing.T) {
+	shortOfflineTimeout(t)
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha", "/docs/b.txt": "bravo"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := fs.Unlink("/docs/b.txt"); errc != 0 {
+		t.Fatalf("Unlink: errno %d", errc)
+	}
+	// Someone else changes b.txt on the storage meanwhile.
+	storage.set("/docs/b.txt", "changed elsewhere")
+	storageAnswersAgain(fs, storage)
+	waitUntil(t, "the delete's record is removed", func() bool { return waitingDeleteCount(t, fs) == 0 })
+	if got, _ := storedContent(storage, "/docs/b.txt"); got != "changed elsewhere" {
+		t.Fatalf("b.txt on the storage = %q, want the newer version kept", got)
+	}
+}
+
+func newPendingTestFilescomfs(t *testing.T, remote *RemoteFs) *Filescomfs {
+	t.Helper()
+	ignore, err := ignoreFromPatterns(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger := lib.NewLeveledLogger(lib.NullLogger{})
+	return &Filescomfs{remote: remote, local: newLocalFs(MountParams{TmpFsPath: t.TempDir()}, remote.vfs, logger), vfs: remote.vfs, log: logger, ignore: ignore}
+}
+
+// officeSave saves path the way Office does: it writes the new version to a
+// temporary file, moves the file to a backup name, puts the temporary file in
+// its place, and deletes the backup. The drive keeps both temporary names on
+// this computer.
+func officeSave(t *testing.T, fs *Filescomfs, path, content string) {
+	t.Helper()
+	dir := path_lib.Dir(path)
+	tmp, backup := dir+"/~WRD0000.tmp", dir+"/~WRL0001.tmp"
+	errc, fh := fs.Create(tmp, fuse.O_RDWR|fuse.O_CREAT, 0o644)
+	if errc != 0 {
+		t.Fatalf("Create %s: errno %d", tmp, errc)
+	}
+	if n := fs.Write(tmp, []byte(content), 0, fh); n != len(content) {
+		t.Fatalf("Write %s returned %d", tmp, n)
+	}
+	if errc := fs.Release(tmp, fh); errc != 0 {
+		t.Fatalf("Release %s: errno %d", tmp, errc)
+	}
+	if errc := fs.Rename(path, backup); errc != 0 {
+		t.Fatalf("moving %s to the backup name: errno %d", path, errc)
+	}
+	if errc := fs.Rename(tmp, path); errc != 0 {
+		t.Fatalf("moving the new version to %s: errno %d", path, errc)
+	}
+	if errc := fs.Unlink(backup); errc != 0 {
+		t.Fatalf("deleting the backup: errno %d", errc)
+	}
+}
+
+// listedNames returns the names the mount lists in dir.
+func listedNames(t *testing.T, fs *Filescomfs, dir string) []string {
+	t.Helper()
+	var names []string
+	if errc := fs.Readdir(dir, func(name string, _ *fuse.Stat_t, _ int64) bool {
+		if name != "." && name != ".." {
+			names = append(names, name)
+		}
+		return true
+	}, 0, ^uint64(0)); errc != 0 {
+		t.Fatalf("Readdir(%q): errno %d", dir, errc)
+	}
+	return names
+}
+
+func TestOfficeSavesWhileTheStorageIsDownAreUploadedLater(t *testing.T) {
+	shortOfflineTimeout(t)
+	storage := newOfflineStorage(map[string]string{"/docs/report.docx": "version 1"})
+	remote, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	if got := readMountFile(t, remote, "/docs/report.docx"); got != "version 1" {
+		t.Fatalf("report.docx = %q", got)
+	}
+	fs := newPendingTestFilescomfs(t, remote)
+	storage.setDown(true)
+	for _, version := range []string{"version 2", "version 3"} {
+		officeSave(t, fs, "/docs/report.docx", version)
+		if got := readMountFile(t, remote, "/docs/report.docx"); got != version {
+			t.Fatalf("report.docx after saving %q offline = %q", version, got)
+		}
+	}
+	if names := listedNames(t, fs, "/docs"); !slices.Equal(names, []string{"report.docx"}) {
+		t.Fatalf("/docs lists %v after the saves, want only report.docx", names)
+	}
+
+	storageAnswersAgain(remote, storage)
+	waitUntil(t, "the last version is uploaded", func() bool {
+		got, _ := storedContent(storage, "/docs/report.docx")
+		return got == "version 3"
+	})
+	waitUntil(t, "nothing waits for the storage", func() bool {
+		return pendingRecordCount(t, remote) == 0 && waitingDeleteCount(t, remote) == 0
+	})
+	storage.mu.Lock()
+	defer storage.mu.Unlock()
+	for name := range storage.files {
+		if strings.Contains(name, "~W") {
+			t.Fatalf("a temporary file reached the storage: %s", name)
+		}
+	}
+}
+
+func TestMovingAWaitingSaveToALocalNameKeepsItsContent(t *testing.T) {
+	shortOfflineTimeout(t)
+	storage := newOfflineStorage(map[string]string{"/docs/report.docx": "version 1"})
+	remote, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, remote, "/docs/report.docx")
+	fs := newPendingTestFilescomfs(t, remote)
+	storage.setDown(true)
+	if errc := saveMountFile(t, remote, "/docs/report.docx", 0, "version 2", false); errc != 0 {
+		t.Fatalf("saving report.docx offline: errno %d", errc)
+	}
+	// The storage answers again, and the file is moved to a name kept on this
+	// computer, in a folder that has nothing there yet, before its save is
+	// retried.
+	node, _ := remote.vfs.fetch("/docs/report.docx")
+	release := remote.holdRetries(node)
+	defer release()
+	storage.setDown(false)
+	remote.offline.markReachable()
+	backup := "/docs/~WRL0001.tmp"
+	if errc := fs.Rename("/docs/report.docx", backup); errc != 0 {
+		t.Fatalf("Rename: errno %d", errc)
+	}
+	data, err := os.ReadFile(fs.local.fqPath(backup))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "version 2" {
+		t.Fatalf("the moved file has %q, want the waiting save", data)
+	}
+}
+
+func TestMovingANewEmptyFileToALocalNameDoesNotDownloadIt(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/report.docx": "version 1"})
+	remote, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, remote, "/docs/report.docx")
+	fs := newPendingTestFilescomfs(t, remote)
+	publisher := &captureEventPublisher{}
+	remote.events = publisher
+	// Word saves a new document by making it empty first, then moving it to a
+	// backup name and putting the document in its place.
+	errc, fh := fs.Create("/docs/new.docx", fuse.O_RDWR|fuse.O_CREAT, 0o644)
+	if errc != 0 {
+		t.Fatalf("Create: errno %d", errc)
+	}
+	if errc := fs.Release("/docs/new.docx", fh); errc != 0 {
+		t.Fatalf("Release: errno %d", errc)
+	}
+	backup := "/docs/~WRL0001.tmp"
+	if err := os.MkdirAll(filepath.Dir(fs.local.fqPath(backup)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if errc := fs.Rename("/docs/new.docx", backup); errc != 0 {
+		t.Fatalf("Rename: errno %d", errc)
+	}
+	if data, err := os.ReadFile(fs.local.fqPath(backup)); err != nil || len(data) != 0 {
+		t.Fatalf("the moved file has %q, %v, want an empty file", data, err)
+	}
+	if transfers := publisher.transferEvents(); len(transfers) != 0 {
+		t.Fatalf("the rename reported %d transfers, want none: %+v", len(transfers), transfers)
+	}
+}
+
+func TestMovingAFileGoneFromTheStorageToALocalNameLeavesADeletableFile(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/report.docx": "version 1"})
+	remote, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, remote, "/docs/report.docx")
+	fs := newPendingTestFilescomfs(t, remote)
+	if err := storage.remove("/docs/report.docx"); err != nil {
+		t.Fatal(err)
+	}
+	backup := "/docs/~WRL0001.tmp"
+	// Office made its temporary file in the folder first.
+	if err := os.MkdirAll(filepath.Dir(fs.local.fqPath(backup)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if errc := fs.Rename("/docs/report.docx", backup); errc != 0 {
+		t.Fatalf("Rename: errno %d", errc)
+	}
+	// Windows doesn't delete a file that is still open.
+	if err := os.Remove(fs.local.fqPath(backup)); err != nil {
+		t.Fatalf("deleting the moved file: %v", err)
+	}
+}
+
+func TestDeletedPendingSaveIsNotUploaded(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/new.txt", 0, "made offline", true); errc != 0 {
+		t.Fatalf("saving new.txt offline: errno %d", errc)
+	}
+	// It never reached the storage, so it can be deleted offline.
+	if errc := fs.Unlink("/docs/new.txt"); errc != 0 {
+		t.Fatalf("Unlink: errno %d", errc)
+	}
+	storage.setDown(false)
+	if entries, err := os.ReadDir(fs.pending.dir); err != nil || len(entries) != 0 {
+		t.Fatalf("pending folder after the delete: %v %v", entries, err)
+	}
+
+	fs.pending.kick()
+	time.Sleep(200 * time.Millisecond)
+	if _, ok := storedContent(storage, "/docs/new.txt"); ok {
+		t.Fatal("a deleted file was uploaded")
+	}
+}
+
+func TestStoppingTheMountEndsARetryUnderWay(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, stop := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/new.txt", 0, "made offline", true); errc != 0 {
+		t.Fatalf("saving new.txt offline: errno %d", errc)
+	}
+
+	started := make(chan struct{})
+	var ended atomic.Bool
+	fs.uploadWorkingCopy = func(ctx context.Context, _ *fsNode, _ string, _ uploadWorkingCopyReader, _ time.Time, _ uint64) (uploadedFileMetadata, error) {
+		close(started)
+		<-ctx.Done()
+		// An upload takes a moment to stop.
+		time.Sleep(100 * time.Millisecond)
+		ended.Store(true)
+		return uploadedFileMetadata{}, ctx.Err()
+	}
+	fs.pending.kick()
+	<-started
+	stop()
+	if !ended.Load() {
+		t.Fatal("the retry was still uploading after the mount stopped")
+	}
+	if records := pendingRecords(t, fs); len(records) != 1 {
+		t.Fatalf("records = %+v, want the save for the next mount", records)
+	}
+}
+
+func TestClosingAnUnchangedWaitingSaveDoesNotUploadItAgain(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	var attempts atomic.Int32
+	upload := fs.uploadWorkingCopy
+	fs.uploadWorkingCopy = func(ctx context.Context, node *fsNode, path string, reader uploadWorkingCopyReader, mtime time.Time, fh uint64) (uploadedFileMetadata, error) {
+		attempts.Add(1)
+		return upload(ctx, node, path, reader, mtime, fh)
+	}
+
+	// A close flushes and then releases the file.
+	errc, fh := fs.Create("/docs/new.txt", fuse.O_RDWR|fuse.O_CREAT, 0o644)
+	if errc != 0 {
+		t.Fatalf("Create: errno %d", errc)
+	}
+	if n := fs.Write("/docs/new.txt", []byte("made offline"), 0, fh); n != 12 {
+		t.Fatalf("Write returned %d", n)
+	}
+	if errc := fs.Flush("/docs/new.txt", fh); errc != 0 {
+		t.Fatalf("Flush: errno %d", errc)
+	}
+	if errc := fs.Release("/docs/new.txt", fh); errc != 0 {
+		t.Fatalf("Release: errno %d", errc)
+	}
+	if n := attempts.Load(); n != 1 {
+		t.Fatalf("the save was uploaded %d times, want once", n)
+	}
+}
+
+func TestSaveRefusedOnRetryStaysOnThisComputer(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/new.txt", 0, "made offline", true); errc != 0 {
+		t.Fatalf("saving new.txt offline: errno %d", errc)
+	}
+
+	// The storage answers again but refuses the save, which the app was told
+	// worked.
+	var attempts atomic.Int32
+	fs.uploadWorkingCopy = func(context.Context, *fsNode, string, uploadWorkingCopyReader, time.Time, uint64) (uploadedFileMetadata, error) {
+		attempts.Add(1)
+		return uploadedFileMetadata{}, iofs.ErrPermission
+	}
+	storage.setDown(false)
+	fs.pending.kick()
+	node, _ := fs.vfs.fetch("/docs/new.txt")
+	waitUntil(t, "the retry is refused", func() bool { return node.poisonedWriteSessionErr() != nil })
+
+	if got := readMountFile(t, fs, "/docs/new.txt"); got != "made offline" {
+		t.Fatalf("new.txt after the refusal = %q", got)
+	}
+	if records := pendingRecords(t, fs); len(records) != 1 {
+		t.Fatalf("records = %+v, want the refused save", records)
+	}
+	fs.pending.kick()
+	time.Sleep(200 * time.Millisecond)
+	if n := attempts.Load(); n != 1 {
+		t.Fatalf("a refused save was retried %d times in the same run", n)
+	}
+}
+
+func TestSaveRefusedByS3IsNotKeptForRetry(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	fs.uploadWorkingCopy = func(context.Context, *fsNode, string, uploadWorkingCopyReader, time.Time, uint64) (uploadedFileMetadata, error) {
+		return uploadedFileMetadata{}, lib.S3Error{Code: "AccessDenied", Message: "Access Denied"}
+	}
+	if errc := saveMountFile(t, fs, "/docs/new.txt", 0, "refused", true); errc == 0 {
+		t.Fatal("a save S3 refused reported success")
+	}
+	if n := pendingRecordCount(t, fs); n != 0 {
+		t.Fatalf("%d records, want none", n)
+	}
+}
+
+func TestSaveThatARetryCantFixIsNotKept(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	var attempts atomic.Int32
+	fs.uploadWorkingCopy = func(context.Context, *fsNode, string, uploadWorkingCopyReader, time.Time, uint64) (uploadedFileMetadata, error) {
+		attempts.Add(1)
+		return uploadedFileMetadata{}, iofs.ErrPermission
+	}
+	if errc := saveMountFile(t, fs, "/docs/new.txt", 0, "refused", true); errc == 0 {
+		t.Fatal("a refused save reported success")
+	}
+	if records := pendingRecords(t, fs); len(records) != 0 {
+		t.Fatalf("records = %+v, want none", records)
+	}
+	fs.pending.kick()
+	time.Sleep(200 * time.Millisecond)
+	if n := attempts.Load(); n != 1 {
+		t.Fatalf("a refused save was uploaded %d times", n)
+	}
+}
+
+func TestAChangeDuringAnUploadIsUploadedNext(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	started, finish := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	upload := fs.uploadWorkingCopy
+	fs.uploadWorkingCopy = func(ctx context.Context, node *fsNode, path string, reader uploadWorkingCopyReader, mtime time.Time, fh uint64) (uploadedFileMetadata, error) {
+		once.Do(func() {
+			close(started)
+			<-finish
+		})
+		return upload(ctx, node, path, reader, mtime, fh)
+	}
+	errc, fh := fs.Open("/docs/a.txt", fuse.O_RDWR)
+	if errc != 0 {
+		t.Fatalf("Open: errno %d", errc)
+	}
+	if n := fs.Write("/docs/a.txt", []byte("bravo"), 0, fh); n != 5 {
+		t.Fatalf("Write returned %d", n)
+	}
+	flushed := make(chan int, 1)
+	go func() { flushed <- fs.Flush("/docs/a.txt", fh) }()
+	<-started
+
+	// The app writes again while its first save uploads.
+	if n := fs.Write("/docs/a.txt", []byte("charlie"), 0, fh); n != 7 {
+		t.Fatalf("Write returned %d", n)
+	}
+	close(finish)
+	if errc := <-flushed; errc != 0 {
+		t.Fatalf("Flush: errno %d", errc)
+	}
+	if errc := fs.Release("/docs/a.txt", fh); errc != 0 {
+		t.Fatalf("Release: errno %d", errc)
+	}
+	waitUntil(t, "the change is uploaded", func() bool {
+		got, _ := storedContent(storage, "/docs/a.txt")
+		return got == "charlie"
+	})
+}
+
+func TestAFileOpenedAgainDuringItsUploadKeepsItsChanges(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	started, finish := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	upload := fs.uploadWorkingCopy
+	fs.uploadWorkingCopy = func(ctx context.Context, node *fsNode, path string, reader uploadWorkingCopyReader, mtime time.Time, fh uint64) (uploadedFileMetadata, error) {
+		once.Do(func() {
+			close(started)
+			<-finish
+		})
+		return upload(ctx, node, path, reader, mtime, fh)
+	}
+	errc, first := fs.Open("/docs/a.txt", fuse.O_RDWR)
+	if errc != 0 {
+		t.Fatalf("Open: errno %d", errc)
+	}
+	if n := fs.Write("/docs/a.txt", []byte("bravo"), 0, first); n != 5 {
+		t.Fatalf("Write returned %d", n)
+	}
+	closed := make(chan int, 1)
+	go func() { closed <- fs.Release("/docs/a.txt", first) }()
+	<-started
+
+	// Another app opens the file and changes it while the first close uploads.
+	errc, second := fs.Open("/docs/a.txt", fuse.O_RDWR)
+	if errc != 0 {
+		t.Fatalf("Open: errno %d", errc)
+	}
+	if n := fs.Write("/docs/a.txt", []byte("charlie"), 0, second); n != 7 {
+		t.Fatalf("Write returned %d", n)
+	}
+	close(finish)
+	if errc := <-closed; errc != 0 {
+		t.Fatalf("Release: errno %d", errc)
+	}
+	if errc := fs.Release("/docs/a.txt", second); errc != 0 {
+		t.Fatalf("Release: errno %d", errc)
+	}
+	waitUntil(t, "the second app's change is uploaded", func() bool {
+		got, _ := storedContent(storage, "/docs/a.txt")
+		return got == "charlie"
+	})
+}
+
+func TestRenameOverAFileWhoseSaveIsRetriedKeepsTheRenamedFile(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha", "/docs/b.txt": "bravo"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	readMountFile(t, fs, "/docs/b.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/b.txt", 0, "bravo two", false); errc != 0 {
+		t.Fatalf("saving b.txt offline: errno %d", errc)
+	}
+
+	// The storage answers again, and a.txt is renamed over b.txt while b.txt's
+	// save is retried. The storage already has the whole upload when the
+	// rename would cancel it.
+	started, finish := make(chan struct{}), make(chan struct{})
+	upload := fs.uploadWorkingCopy
+	fs.uploadWorkingCopy = func(ctx context.Context, node *fsNode, path string, reader uploadWorkingCopyReader, mtime time.Time, fh uint64) (uploadedFileMetadata, error) {
+		if path == "/docs/b.txt" {
+			close(started)
+			<-finish
+			ctx = context.WithoutCancel(ctx)
+		}
+		return upload(ctx, node, path, reader, mtime, fh)
+	}
+	storage.setDown(false)
+	fs.pending.kick()
+	<-started
+	renamed := make(chan int, 1)
+	go func() { renamed <- fs.Rename("/docs/a.txt", "/docs/b.txt") }()
+	time.Sleep(100 * time.Millisecond)
+	close(finish)
+	if errc := <-renamed; errc != 0 {
+		t.Fatalf("Rename: errno %d", errc)
+	}
+	waitUntil(t, "nothing waits for the storage", func() bool { return pendingRecordCount(t, fs) == 0 })
+	if got, _ := storedContent(storage, "/docs/b.txt"); got != "alpha" {
+		t.Fatalf("b.txt on the storage = %q, want the renamed a.txt", got)
+	}
+}
+
+func TestAFailedSaveOverAWaitingSaveKeepsIt(t *testing.T) {
+	shortOfflineTimeout(t)
+	storage := newOfflineStorage(map[string]string{"/docs/b.txt": "bravo"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/b.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/b.txt", 0, "bravo two", false); errc != 0 {
+		t.Fatalf("saving b.txt offline: errno %d", errc)
+	}
+	// Moving a file over b.txt fails, here because the file can't be read.
+	replaced, _ := fs.vfs.fetch("/docs/b.txt")
+	if _, err := fs.uploadForRename(filepath.Join(t.TempDir(), "gone.txt"), "/docs/b.txt", replaced); err == nil {
+		t.Fatal("moving a missing file over b.txt worked")
+	}
+	if n := pendingRecordCount(t, fs); n != 1 {
+		t.Fatalf("records = %d, want b.txt's save kept", n)
+	}
+	if got := readMountFile(t, fs, "/docs/b.txt"); got != "bravo two" {
+		t.Fatalf("b.txt = %q, want its waiting save", got)
+	}
+}
+
+func TestClosingAWaitingSaveAfterTheStorageAnswersUploadsIt(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	errc, fh := fs.Open("/docs/a.txt", fuse.O_RDWR)
+	if errc != 0 {
+		t.Fatalf("Open: errno %d", errc)
+	}
+	if n := fs.Write("/docs/a.txt", []byte("bravo"), 0, fh); n != 5 {
+		t.Fatalf("Write returned %d", n)
+	}
+	if errc := fs.Flush("/docs/a.txt", fh); errc != 0 {
+		t.Fatalf("Flush: errno %d", errc)
+	}
+
+	// The storage answers again while the app still has the file open, so the
+	// retries leave its save for later.
+	storageAnswersAgain(fs, storage)
+	waitUntil(t, "the retries pass", func() bool {
+		fs.pending.mu.Lock()
+		defer fs.pending.mu.Unlock()
+		return !fs.pending.running
+	})
+	if errc := fs.Release("/docs/a.txt", fh); errc != 0 {
+		t.Fatalf("Release: errno %d", errc)
+	}
+	waitUntil(t, "the save is uploaded", func() bool {
+		got, _ := storedContent(storage, "/docs/a.txt")
+		return got == "bravo"
+	})
+}
+
+func TestDeletingAnEditedFileAfterARestartOfflineDeletesItFromTheStorage(t *testing.T) {
+	shortOfflineTimeout(t)
+	cacheDir := privateTempDir(t)
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	first, stopFirst := newPendingTestFs(t, storage, cacheDir)
+	readMountFile(t, first, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, first, "/docs/a.txt", 5, " edited", false); errc != 0 {
+		t.Fatalf("saving a.txt offline: errno %d", errc)
+	}
+	stopFirst()
+
+	second, _ := newPendingTestFs(t, storage, cacheDir)
+	if errc := second.Unlink("/docs/a.txt"); errc != 0 {
+		t.Fatalf("Unlink while the storage is down: errno %d", errc)
+	}
+	// The storage still has the version a.txt was before the edit.
+	storageAnswersAgain(second, storage)
+	waitUntil(t, "a.txt is deleted from the storage", func() bool {
+		_, ok := storedContent(storage, "/docs/a.txt")
+		return !ok
+	})
+}
+
+func TestDeletingAFileWhileItsSaveIsRetriedDeletesItFromTheStorage(t *testing.T) {
+	shortOfflineTimeout(t)
+	cacheDir := privateTempDir(t)
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	first, stopFirst := newPendingTestFs(t, storage, cacheDir)
+	readMountFile(t, first, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, first, "/docs/a.txt", 5, " edited", false); errc != 0 {
+		t.Fatalf("saving a.txt offline: errno %d", errc)
+	}
+	stopFirst()
+
+	// After a restart a.txt shows the waiting save, and a retry of the save is
+	// uploading when the file is deleted.
+	second, _ := newPendingTestFs(t, storage, cacheDir)
+	waitUntil(t, "the retry at mount start ends", func() bool {
+		second.pending.mu.Lock()
+		defer second.pending.mu.Unlock()
+		return !second.pending.running
+	})
+	node, _ := second.vfs.fetch("/docs/a.txt")
+	session := node.getWriteSession()
+	session.mu.Lock()
+	session.uploading, session.finalizing = true, true
+	session.mu.Unlock()
+	if errc := second.Unlink("/docs/a.txt"); errc != 0 {
+		t.Fatalf("Unlink while the storage is down: errno %d", errc)
+	}
+	// The storage still has the version a.txt was before the edit.
+	storageAnswersAgain(second, storage)
+	waitUntil(t, "a.txt is deleted from the storage", func() bool {
+		_, ok := storedContent(storage, "/docs/a.txt")
+		return !ok
+	})
+}
+
+func TestRenameOverAFileDeletedOfflineShowsTheRenamedFile(t *testing.T) {
+	shortOfflineTimeout(t)
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha", "/docs/b.txt": "bravo"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	readMountFile(t, fs, "/docs/b.txt")
+	storage.setDown(true)
+	if errc := fs.Unlink("/docs/b.txt"); errc != 0 {
+		t.Fatalf("Unlink while the storage is down: errno %d", errc)
+	}
+
+	// The storage answers again, and a.txt is renamed to b.txt before the
+	// delete runs.
+	storage.setDown(false)
+	if errc := fs.Rename("/docs/a.txt", "/docs/b.txt"); errc != 0 {
+		t.Fatalf("Rename: errno %d", errc)
+	}
+	if names := refreshDirectory(t, fs, "/docs"); !slices.Equal(names, []string{"b.txt"}) {
+		t.Fatalf("/docs lists %v, want b.txt", names)
+	}
+	if n := waitingDeleteCount(t, fs); n != 0 {
+		t.Fatalf("%d deletes wait, want none", n)
+	}
+}
+
+func TestFileDeletedOfflineStaysDeletedWhenItsFolderIsRenamed(t *testing.T) {
+	shortOfflineTimeout(t)
+	storage := newOfflineStorage(map[string]string{"/docs/sub/a.txt": "alpha", "/docs/sub/b.txt": "bravo"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/sub/a.txt")
+	storage.setDown(true)
+	if errc := fs.Unlink("/docs/sub/a.txt"); errc != 0 {
+		t.Fatalf("Unlink while the storage is down: errno %d", errc)
+	}
+
+	// The storage answers again, and the folder is renamed before the delete
+	// runs.
+	storage.setDown(false)
+	if errc := fs.Rename("/docs/sub", "/docs/moved"); errc != 0 {
+		t.Fatalf("Rename: errno %d", errc)
+	}
+	storageAnswersAgain(fs, storage)
+	waitUntil(t, "the delete runs", func() bool { return waitingDeleteCount(t, fs) == 0 })
+	if _, ok := storedContent(storage, "/docs/moved/a.txt"); ok {
+		t.Fatal("a.txt came back in the renamed folder")
+	}
+	if got, _ := storedContent(storage, "/docs/moved/b.txt"); got != "bravo" {
+		t.Fatalf("b.txt in the renamed folder = %q", got)
+	}
+}
+
+func TestFsyncOfASaveWaitingForTheStorageSucceeds(t *testing.T) {
+	shortOfflineTimeout(t)
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	errc, fh := fs.Open("/docs/a.txt", fuse.O_RDWR)
+	if errc != 0 {
+		t.Fatalf("Open: errno %d", errc)
+	}
+	if n := fs.Write("/docs/a.txt", []byte("bravo"), 0, fh); n != 5 {
+		t.Fatalf("Write returned %d", n)
+	}
+	if errc := fs.Fsync("/docs/a.txt", false, fh); errc != 0 {
+		t.Fatalf("Fsync while the storage is down: errno %d", errc)
+	}
+	if errc := fs.Release("/docs/a.txt", fh); errc != 0 {
+		t.Fatalf("Release: errno %d", errc)
+	}
+	if n := pendingRecordCount(t, fs); n != 1 {
+		t.Fatalf("records = %d, want the save", n)
+	}
+}
+
+// testLocks counts the Files.com locks a mount takes and deletes.
+type testLocks struct {
+	mu      sync.Mutex
+	created int
+	deleted int
+}
+
+func (l *testLocks) counts() (int, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.created, l.deleted
+}
+
+// withTestLocks turns on Files.com locks for fs. The storage refuses lock
+// calls while it is down.
+func withTestLocks(fs *RemoteFs, storage *offlineStorage) *testLocks {
+	locks := &testLocks{}
+	down := func() bool {
+		storage.mu.Lock()
+		defer storage.mu.Unlock()
+		return storage.down
+	}
+	backend := storage.backend()
+	backend.createLockFunc = func(params files_sdk.LockCreateParams, _ ...files_sdk.RequestResponseOption) (files_sdk.Lock, error) {
+		if down() {
+			return files_sdk.Lock{}, errOfflineTestUnreachable
+		}
+		locks.mu.Lock()
+		defer locks.mu.Unlock()
+		locks.created++
+		return files_sdk.Lock{Path: params.Path, Token: "token"}, nil
+	}
+	backend.deleteLockFunc = func(files_sdk.LockDeleteParams, ...files_sdk.RequestResponseOption) error {
+		if down() {
+			return errOfflineTestUnreachable
+		}
+		locks.mu.Lock()
+		defer locks.mu.Unlock()
+		locks.deleted++
+		return nil
+	}
+	backend.listLocksForFunc = func(files_sdk.LockListForParams, ...files_sdk.RequestResponseOption) (remoteLockIter, error) {
+		return noLocks{}, nil
+	}
+	fs.backend = backend
+	fs.disableLocking = false
+	return locks
+}
+
+// noLocks lists no locks.
+type noLocks struct{}
+
+func (noLocks) Next() bool { return false }
+
+func (noLocks) Lock() files_sdk.Lock { return files_sdk.Lock{} }
+
+func (noLocks) Err() error { return nil }
+
+func TestSavingWhileTheStorageIsDownTakesNoLock(t *testing.T) {
+	shortOfflineTimeout(t)
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	locks := withTestLocks(fs, storage)
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/a.txt", 5, " edited", false); errc != 0 {
+		t.Fatalf("saving a.txt offline: errno %d", errc)
+	}
+	if created, _ := locks.counts(); created != 0 {
+		t.Fatalf("%d locks taken while the storage is down", created)
+	}
+
+	storageAnswersAgain(fs, storage)
+	waitUntil(t, "the save is uploaded", func() bool {
+		got, _ := storedContent(storage, "/docs/a.txt")
+		return got == "alpha edited"
+	})
+	if created, deleted := locks.counts(); created != 0 || deleted != 0 {
+		t.Fatalf("locks created %d, deleted %d, want none", created, deleted)
+	}
+}
+
+func TestClosingAFileWhileTheStorageIsDownUnlocksItLater(t *testing.T) {
+	shortOfflineTimeout(t)
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	locks := withTestLocks(fs, storage)
+	readMountFile(t, fs, "/docs/a.txt")
+	errc, fh := fs.Open("/docs/a.txt", fuse.O_RDWR)
+	if errc != 0 {
+		t.Fatalf("Open: errno %d", errc)
+	}
+	if created, _ := locks.counts(); created != 1 {
+		t.Fatalf("%d locks taken when opening a.txt, want 1", created)
+	}
+
+	// The storage stops answering before the file is saved and closed.
+	storage.setDown(true)
+	if n := fs.Write("/docs/a.txt", []byte(" edited"), 5, fh); n != 7 {
+		t.Fatalf("Write returned %d", n)
+	}
+	if errc := fs.Release("/docs/a.txt", fh); errc != 0 {
+		t.Fatalf("Release: errno %d", errc)
+	}
+	// Opening it again takes the lock over: the storage still has it.
+	if errc := saveMountFile(t, fs, "/docs/a.txt", 0, "ALPHA", false); errc != 0 {
+		t.Fatalf("saving a.txt again offline: errno %d", errc)
+	}
+	if created, deleted := locks.counts(); created != 1 || deleted != 0 {
+		t.Fatalf("locks created %d, deleted %d while the storage is down, want 1 and 0", created, deleted)
+	}
+
+	storageAnswersAgain(fs, storage)
+	waitUntil(t, "the lock is deleted", func() bool {
+		_, deleted := locks.counts()
+		fs.lockMapMutex.Lock()
+		defer fs.lockMapMutex.Unlock()
+		return deleted == 1 && len(fs.lockMap) == 0
+	})
+	waitUntil(t, "the save is uploaded", func() bool {
+		got, _ := storedContent(storage, "/docs/a.txt")
+		return got == "ALPHA edited"
+	})
+}
+
+func TestListingShowsTheSizeOfSavesWaitingForTheStorage(t *testing.T) {
+	shortOfflineTimeout(t)
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/a.txt", 5, " edited", false); errc != 0 {
+		t.Fatalf("saving a.txt offline: errno %d", errc)
+	}
+	if errc := saveMountFile(t, fs, "/docs/new.txt", 0, "made offline", true); errc != 0 {
+		t.Fatalf("saving new.txt offline: errno %d", errc)
+	}
+	sizes := make(map[string]int64)
+	if errc := fs.Readdir("/docs", func(name string, stat *fuse.Stat_t, _ int64) bool {
+		if stat != nil {
+			sizes[name] = stat.Size
+		}
+		return true
+	}, 0, ^uint64(0)); errc != 0 {
+		t.Fatalf("Readdir: errno %d", errc)
+	}
+	if sizes["a.txt"] != int64(len("alpha edited")) || sizes["new.txt"] != int64(len("made offline")) {
+		t.Fatalf("/docs lists sizes %v, want the saved sizes 12 and 12", sizes)
+	}
+}

@@ -304,6 +304,39 @@ func (vfs *virtualfs) fetchLockTarget(path string) (*fsNode, bool) {
 	return nil, false
 }
 
+// writeSessionNodes returns the nodes that have a write session.
+func (vfs *virtualfs) writeSessionNodes() []*fsNode {
+	vfs.nodesMu.Lock()
+	nodes := make([]*fsNode, 0, len(vfs.nodes))
+	for _, node := range vfs.nodes {
+		nodes = append(nodes, node)
+	}
+	vfs.nodesMu.Unlock()
+
+	var withSession []*fsNode
+	for _, node := range nodes {
+		if node.getWriteSession() != nil {
+			withSession = append(withSession, node)
+		}
+	}
+	return withSession
+}
+
+// deferredUploadNodes returns the nodes whose save waits for the storage.
+func (vfs *virtualfs) deferredUploadNodes() []*fsNode {
+	var deferred []*fsNode
+	for _, node := range vfs.writeSessionNodes() {
+		if session := node.getWriteSession(); session != nil {
+			session.mu.Lock()
+			if session.uploadDeferred {
+				deferred = append(deferred, node)
+			}
+			session.mu.Unlock()
+		}
+	}
+	return deferred
+}
+
 func (vfs *virtualfs) locallyVisibleChildPaths(dirPath string) map[string]struct{} {
 	vfs.nodesMu.Lock()
 	defer vfs.nodesMu.Unlock()

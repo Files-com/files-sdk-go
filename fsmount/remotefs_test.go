@@ -201,6 +201,7 @@ type fakeRemoteBackend struct {
 	deleteFunc           func(params files_sdk.FileDeleteParams, opts ...files_sdk.RequestResponseOption) error
 	createLockFunc       func(params files_sdk.LockCreateParams, opts ...files_sdk.RequestResponseOption) (files_sdk.Lock, error)
 	deleteLockFunc       func(params files_sdk.LockDeleteParams, opts ...files_sdk.RequestResponseOption) error
+	listLocksForFunc     func(params files_sdk.LockListForParams, opts ...files_sdk.RequestResponseOption) (remoteLockIter, error)
 }
 
 func (b *fakeRemoteBackend) findCurrent(opts ...files_sdk.RequestResponseOption) (files_sdk.ApiKey, error) {
@@ -289,6 +290,9 @@ func (b *fakeRemoteBackend) deleteLock(params files_sdk.LockDeleteParams, opts .
 }
 
 func (b *fakeRemoteBackend) listLocksFor(params files_sdk.LockListForParams, opts ...files_sdk.RequestResponseOption) (remoteLockIter, error) {
+	if b.listLocksForFunc != nil {
+		return b.listLocksForFunc(params, opts...)
+	}
 	return nil, nil
 }
 

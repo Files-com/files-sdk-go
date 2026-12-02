@@ -13,11 +13,14 @@ import (
 )
 
 type writeSession struct {
-	path             string
-	workingCopyPath  string
-	workingCopy      *os.File
-	ownedDir         string
-	baselineSize     int64
+	path            string
+	workingCopyPath string
+	workingCopy     *os.File
+	ownedDir        string
+	baselineSize    int64
+	// baselineMtime is the storage's modification time of the file when the
+	// session started, with baselineSize the version it was.
+	baselineMtime    time.Time
 	currentSize      int64
 	mtime            time.Time
 	mtimeExplicit    bool
@@ -31,6 +34,27 @@ type writeSession struct {
 	mutationCount    int
 	clearAfterRename bool
 	lastUploadErr    error
+	// uploadDeferred is set when the last upload failed because the storage
+	// couldn't be reached. The session then keeps the saved content until a
+	// retry uploads it.
+	uploadDeferred bool
+	// recordedPath is the working copy whose save has a record, waiting for
+	// upload. While the file is edited again the edit goes to a new working
+	// copy, and savedCopy keeps the recorded one intact until the edit is saved.
+	recordedPath  string
+	savedCopyPath string
+	savedCopy     *os.File
+	// generation counts the changes to the working copy. uploadGeneration is
+	// the one the last upload started from, and deferredGeneration the one
+	// that waits for the storage.
+	generation         uint64
+	uploadGeneration   uint64
+	deferredGeneration uint64
+	// retryHeld holds off retries while the storage deletes or replaces the
+	// file.
+	retryHeld bool
+	// retrying is set while a retry uploads the save in the background.
+	retrying bool
 
 	handles map[uint64]struct{}
 	upload  *activeUpload
@@ -76,25 +100,79 @@ func newWriteSession(workingDir string, path string, mtime time.Time) (*writeSes
 	return session, nil
 }
 
+// restoreWriteSession reopens the working copy of a save that hadn't been
+// uploaded when the mount last stopped, so it is uploaded once the storage can
+// be reached. The upload of a file that is on the storage goes to its path, so
+// a rename moves the file on the storage first.
+func restoreWriteSession(path string, workingCopyPath string, mtime time.Time, newFile bool) (*writeSession, error) {
+	f, err := os.OpenFile(workingCopyPath, os.O_RDWR, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	session := &writeSession{
+		path:            path,
+		workingCopyPath: workingCopyPath,
+		workingCopy:     f,
+		baselineSize:    info.Size(),
+		currentSize:     info.Size(),
+		mtime:           mtime,
+		hydrated:        true,
+		dirty:           true,
+		uploadDeferred:  true,
+		recordedPath:    workingCopyPath,
+		uploadPathFixed: !newFile,
+		handles:         make(map[uint64]struct{}),
+	}
+	session.cond = sync.NewCond(&session.mu)
+	return session, nil
+}
+
 func (s *writeSession) closeAndRemoveWorkingCopy() error {
 	s.mu.Lock()
 	path := s.workingCopyPath
 	f := s.workingCopy
 	s.workingCopy = nil
+	savedPath, saved := s.savedCopyPath, s.savedCopy
+	s.savedCopyPath, s.savedCopy = "", nil
 	s.mu.Unlock()
 
 	var errs []error
+	if saved != nil {
+		errs = append(errs, saved.Close(), os.Remove(savedPath))
+		if err := os.Remove(pendingRecordPath(savedPath)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
 	if f != nil {
 		errs = append(errs, f.Close())
 	}
 	if path != "" {
 		errs = append(errs, os.Remove(path))
+		// The record of a save waiting for upload, when there is one.
+		if err := os.Remove(pendingRecordPath(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
 	}
 	if s.ownedDir != "" {
 		errs = append(errs, os.Remove(s.ownedDir))
 	}
 
 	return errors.Join(errs...)
+}
+
+// waitForRetry waits for a retry that is uploading the save in the
+// background, so a new change isn't marked uploaded when it finishes.
+func (s *writeSession) waitForRetry() {
+	s.mu.Lock()
+	for s.retrying {
+		s.cond.Wait()
+	}
+	s.mu.Unlock()
 }
 
 func (s *writeSession) addHandle(fh uint64) {

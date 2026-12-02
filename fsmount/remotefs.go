@@ -116,6 +116,8 @@ type RemoteFs struct {
 	cacheStore cacheStore
 	// offline keeps files and folders for offline use. It needs the disk cache.
 	offline *offlineKeeper
+	// pending keeps saves that haven't reached the storage, with the disk cache.
+	pending *pendingUploads
 
 	sparseRangeReads bool
 	skipDateChecks   bool
@@ -157,6 +159,7 @@ func (fs *RemoteFs) recordWriteSessionMutation(session *writeSession, mtime time
 		session.mtimeExplicit = false
 	}
 	session.dirty = true
+	session.generation++
 }
 
 // cacheStore defines the interface for the file system cache used by RemoteFs and allows for alternative
@@ -297,6 +300,17 @@ func (r *progressReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// answeredProgress reports upload progress, which also means the storage
+// answered.
+func answeredProgress(ctx context.Context, progress func(int64)) func(int64) {
+	return func(n int64) {
+		storageAnswered(ctx)
+		if progress != nil {
+			progress(n)
+		}
+	}
+}
+
 func cacheEntryMetadata(path string, size int64, modTime time.Time) cache.EntryMetadata {
 	return cache.NewEntryMetadata(path, size, modTime)
 }
@@ -304,6 +318,10 @@ func cacheEntryMetadata(path string, size int64, modTime time.Time) cache.EntryM
 type lockInfo struct {
 	Fh   uint64
 	Lock *files_sdk.Lock
+	// unlockWaits is set when the file was closed while the storage couldn't
+	// be reached. The lock is deleted once the storage answers again, unless
+	// the file is opened again first and takes it over.
+	unlockWaits bool
 }
 
 func newRemoteFs(params MountParams, vfs *virtualfs, log log.Logger, cs cacheStore) (*RemoteFs, error) {
@@ -373,6 +391,19 @@ func newRemoteFs(params MountParams, vfs *virtualfs, log log.Logger, cs cacheSto
 	} else {
 		fs.log.Debug("RemoteFs: files can't be kept offline: %v", err)
 	}
+	// With the disk cache, saves are kept until they reach the storage, also
+	// across restarts. Only in a cache folder the caller chose for this storage:
+	// the default one is named after the mount point, which another account or
+	// storage can be mounted at next.
+	if params.DiskCachePath == "" {
+		fs.log.Debug("RemoteFs: saves won't be kept across restarts without a cache folder for this storage")
+	} else if pending, err := newPendingUploads(fs); err == nil {
+		fs.pending = pending
+		fs.writeSessionDir = pending.dir
+		pending.restore()
+	} else {
+		fs.log.Debug("RemoteFs: saves won't be kept across restarts: %v", err)
+	}
 	return fs, nil
 }
 
@@ -417,6 +448,9 @@ func (fs *RemoteFs) Init() {
 	if fs.offline != nil {
 		fs.offline.start()
 	}
+	if fs.pending != nil {
+		fs.pending.start()
+	}
 
 	// start the web sync watcher on Windows, which periodically checks for changes made via the web interface
 	// and notifies the OS to refresh the directory view
@@ -438,6 +472,9 @@ func (fs *RemoteFs) Destroy() {
 		fs.unlock(path, lockInfo.Fh)
 	}
 
+	if fs.pending != nil {
+		fs.pending.close()
+	}
 	if fs.offline != nil {
 		fs.offline.close()
 	}
@@ -609,16 +646,324 @@ func (fs *RemoteFs) Unlink(path string) (errc int) {
 		return 0
 	}
 
+	// A save waiting for the storage. A file that never reached the storage is
+	// deleted here, also offline. One on the storage keeps its save until the
+	// storage deleted it, so a delete that fails loses nothing.
+	if session := node.getWriteSession(); session != nil && fs.pending != nil {
+		session.mu.Lock()
+		waiting := session.uploadDeferred && !session.uploading && !session.finalizing
+		if waiting {
+			session.retryHeld = true
+		}
+		session.mu.Unlock()
+		if waiting {
+			if node.isUnmaterialized() {
+				fs.log.Info("Deleting a file not uploaded yet: %v (%v)", remotePath, localPath)
+				_ = node.discardWriteSession()
+				fs.finalizeDelete(path)
+				return 0
+			}
+			fs.log.Info("Deleting file: %v (%v)", remotePath, localPath)
+			if errc := fs.deleteOrWait(fs.storageVersion(path, node)); errc != 0 {
+				session.mu.Lock()
+				session.retryHeld = false
+				session.mu.Unlock()
+				return errc
+			}
+			_ = node.discardWriteSession()
+			return 0
+		}
+	}
+
+	// The write session knows the storage's version of the file, which a
+	// delete that waits for the storage needs, so it is read before the
+	// session goes.
+	waiting := fs.storageVersion(path, node)
+
 	// If the node is being written to, cancel the upload and delete the file from the remote API.
 	// This is necessary because the file may be in the middle of being written to, and the upload may not have completed yet.
 	if node.hasActiveWriteSession() {
 		fs.log.Debug("RemoteFs: Unlink: Canceling active write session for: %v (%v)", remotePath, localPath)
-		node.cancelUpload()
+		node.writeSessionCancelUpload()
+		_ = node.discardWriteSession()
 	}
 
 	// The fs may have been in the middle of writing the file, so don't log until here.
 	fs.log.Info("Deleting file: %v (%v)", remotePath, localPath)
-	return fs.delete(path)
+	return fs.deleteOrWait(waiting)
+}
+
+// deleteOrWait deletes a file from the storage. When the storage can't be
+// reached, the file is deleted here and the delete waits for the storage,
+// which then only deletes waiting, the version of the file this computer had.
+func (fs *RemoteFs) deleteOrWait(waiting pendingDelete) int {
+	if fs.pending == nil {
+		return fs.delete(waiting.Path)
+	}
+	return fs.deleteOrWaitFor(waiting)
+}
+
+// storageVersion is the version of the file at path the storage has, as far
+// as this computer knows, for a delete that waits for the storage.
+func (fs *RemoteFs) storageVersion(path string, node *fsNode) pendingDelete {
+	waiting := pendingDelete{Path: path, Size: -1}
+	if session := node.getWriteSession(); session == nil {
+		info := node.currentInfo()
+		waiting.Size, waiting.Mtime = info.size, info.modTime
+	} else if !node.isUnmaterialized() {
+		session.mu.Lock()
+		if !session.baselineMtime.IsZero() {
+			waiting.Size, waiting.Mtime = session.baselineSize, session.baselineMtime
+		}
+		session.mu.Unlock()
+	}
+	return waiting
+}
+
+func (fs *RemoteFs) deleteOrWaitFor(waiting pendingDelete) int {
+	path := waiting.Path
+	if fs.offline == nil || !fs.offline.unreachable() {
+		ctx, cancel := newAnswerContext(offlineRemoteTimeout)
+		err := fs.deleteRemote(ctx, path)
+		cancel()
+		if err == nil || !uploadWaitsForStorage(err) {
+			return fs.handleDeleteResult(path, err)
+		}
+		if fs.offline != nil {
+			fs.offline.markUnreachable()
+		}
+	}
+	if !fs.pending.waitDelete(waiting) {
+		return -fuse.EIO
+	}
+	fs.log.Info("Deleted %v here, the delete waits for the storage", fs.remotePath(path))
+	fs.finalizeDelete(path)
+	if fs.offline != nil {
+		fs.offline.forgetEntry(path)
+	}
+	fs.pending.retryLater()
+	return 0
+}
+
+// deleteMovedOut removes a file from the storage after a rename moved it to
+// local storage, as Office does with the file it saves over. Its content went
+// with it, so its waiting save is dropped. While the storage can't be
+// reached, the delete waits for it. node moved to the local name, which the
+// storage's listing doesn't show, so it leaves the tree.
+func (fs *RemoteFs) deleteMovedOut(path string, node *fsNode) int {
+	if node != nil {
+		fs.vfs.remove(node.path)
+	}
+	if fs.pending == nil || node == nil {
+		return fs.delete(path)
+	}
+	waiting := fs.storageVersion(path, node)
+	unmaterialized := node.isUnmaterialized()
+	if node.hasActiveWriteSession() {
+		node.writeSessionCancelUpload()
+		_ = node.discardWriteSession()
+	}
+	if unmaterialized {
+		// It never reached the storage.
+		fs.finalizeDelete(path)
+		return 0
+	}
+	return fs.deleteOrWaitFor(waiting)
+}
+
+// downloadForRename copies a file to local storage for a rename that takes it
+// off the storage. A file made here and never written isn't on the storage,
+// so its copy is an empty file. A waiting save is newer than the storage's
+// version, so the copy comes from it. While the storage can't be reached, the
+// copy comes from the cache.
+func (fs *RemoteFs) downloadForRename(src, dst, eventLocalPath string) error {
+	node, ok := fs.vfs.fetch(src)
+	if ok && node.isUnmaterialized() && !node.hasActiveWriteSession() {
+		f, err := os.Create(dst)
+		if err != nil {
+			return err
+		}
+		return f.Close()
+	}
+	if fs.pending == nil {
+		return fs.downloadFile(src, dst, eventLocalPath)
+	}
+	if ok && node.hasDeferredUpload() {
+		return fs.copyLocalVersion(node, src, dst)
+	}
+	if fs.offline != nil && (fs.offline.unreachable() || !fs.storageAnswers(src)) {
+		if !ok {
+			return errStorageUnreachable
+		}
+		return fs.copyLocalVersion(node, src, dst)
+	}
+	return fs.downloadFile(src, dst, eventLocalPath)
+}
+
+// storageAnswers asks the storage about path, giving up when it doesn't answer
+// within offlineRemoteTimeout, and reports whether it answered.
+func (fs *RemoteFs) storageAnswers(path string) bool {
+	ctx, cancel := newAnswerContext(offlineRemoteTimeout)
+	defer cancel()
+	_, err := fs.backend.find(files_sdk.FileFindParams{Path: fs.remotePath(path)}, files_sdk.WithContext(ctx))
+	if err != nil && uploadWaitsForStorage(err) {
+		fs.offline.markUnreachable()
+		return false
+	}
+	return true
+}
+
+// copyLocalVersion copies the version of src this computer has to dst: its
+// waiting save, or its complete copy in the cache.
+func (fs *RemoteFs) copyLocalVersion(node *fsNode, src, dst string) (err error) {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := out.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			_ = os.Remove(dst)
+		}
+	}()
+	if session := node.getWriteSession(); session != nil {
+		session.mu.Lock()
+		file, size := session.workingCopy, session.currentSize
+		session.mu.Unlock()
+		if file == nil {
+			return io.ErrClosedPipe
+		}
+		_, err = io.Copy(out, io.NewSectionReader(file, 0, size))
+		return err
+	}
+	info := node.currentInfo()
+	meta := cacheEntryMetadata(src, info.size, info.modTime)
+	buf := make([]byte, cacheWriteSize)
+	for ofst := int64(0); ofst < info.size; {
+		want := min(int64(len(buf)), info.size-ofst)
+		n, err := fs.cacheStore.ReadComplete(src, meta, buf[:want], ofst)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrUnexpectedEOF
+		}
+		if _, err := out.Write(buf[:n]); err != nil {
+			return err
+		}
+		ofst += int64(n)
+	}
+	return nil
+}
+
+// uploadForRename uploads a local file to dst for a rename that puts it on
+// the storage, as Office does with the file it saves. While the storage can't
+// be reached, the file becomes dst's save waiting for the storage instead, and
+// it reports that it does.
+func (fs *RemoteFs) uploadForRename(src, dst string, replaced *fsNode) (waiting bool, err error) {
+	if fs.pending == nil {
+		return false, fs.uploadFile(src, dst)
+	}
+	if fs.offline == nil || !fs.offline.unreachable() {
+		ctx, cancel := newAnswerContext(offlineRemoteTimeout)
+		err := fs.uploadFileContext(ctx, src, dst)
+		cancel()
+		if err == nil || !uploadWaitsForStorage(err) {
+			return false, err
+		}
+		if fs.offline != nil {
+			fs.offline.markUnreachable()
+		}
+	}
+	return true, fs.saveForLater(src, dst, replaced)
+}
+
+// saveForLater makes a local file the save of dst that waits for the storage.
+// It replaces dst's earlier waiting save, or the delete of dst that waits. The
+// earlier save is dropped only once the new one is recorded.
+func (fs *RemoteFs) saveForLater(src, dst string, replaced *fsNode) error {
+	waitingDelete, deleteWaits := fs.pending.waitingDelete(dst)
+	stored := deleteWaits || (replaced != nil && !replaced.isUnmaterialized())
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	mtime := fs.normalizeRemoteMtime(info.ModTime())
+	session, err := newWriteSession(fs.writeSessionDir, dst, mtime)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(session.workingCopy, in); err != nil {
+		_ = session.closeAndRemoveWorkingCopy()
+		return err
+	}
+	session.currentSize = info.Size()
+	session.hydrated = true
+	session.dirty = true
+	if deleteWaits {
+		session.baselineSize, session.baselineMtime = waitingDelete.Size, waitingDelete.Mtime
+	} else if replaced != nil && stored {
+		replacedInfo := replaced.currentInfo()
+		session.baselineSize, session.baselineMtime = replacedInfo.size, replacedInfo.modTime
+	}
+
+	fs.pending.record(session, dst, mtime, !stored)
+	session.mu.Lock()
+	recorded := session.recordedPath == session.workingCopyPath
+	session.mu.Unlock()
+	if !recorded {
+		_ = session.closeAndRemoveWorkingCopy()
+		return errors.New("the save couldn't be recorded")
+	}
+	fs.dropReplacedSave(replaced, nil)
+
+	node := fs.vfs.getOrCreate(dst, nodeTypeFile)
+	node.writeMu.Lock()
+	previous := node.writeSession
+	node.writeSession = session
+	node.writeMu.Unlock()
+	if previous != nil && previous != session {
+		_ = previous.closeAndRemoveWorkingCopy()
+	}
+	node.updateInfo(fsNodeInfo{nodeType: nodeTypeFile, size: session.currentSize, modTime: mtime})
+	node.setPendingVisible()
+	if stored {
+		node.markMaterialized()
+	} else {
+		node.markUnmaterialized()
+	}
+	node.writeSessionDeferUpload(!stored)
+	fs.log.Info("Saved %v here, the upload waits for the storage", fs.remotePath(dst))
+	fs.pending.retryLater()
+	return nil
+}
+
+// replayDelete deletes a file whose delete waited for the storage, if the
+// storage still has the version this computer had.
+func (fs *RemoteFs) replayDelete(ctx context.Context, d pendingDelete) error {
+	f, err := fs.backend.find(files_sdk.FileFindParams{Path: fs.remotePath(d.Path)}, files_sdk.WithContext(ctx))
+	if files_sdk.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if d.Size < 0 || f.Size != d.Size || !f.ModTime().Equal(d.Mtime) {
+		fs.log.Info("Kept %v on the storage: it changed after it was deleted here", fs.remotePath(d.Path))
+		return nil
+	}
+	fs.log.Info("Deleting %v, deleted here while the storage couldn't be reached", fs.remotePath(d.Path))
+	return fs.deleteRemote(ctx, d.Path)
 }
 
 func (fs *RemoteFs) Rmdir(path string) (errc int) {
@@ -637,6 +982,12 @@ func (fs *RemoteFs) Rmdir(path string) (errc int) {
 	if errc = fs.denyIfKnownReadOnlyParent(path, "Rmdir"); errc != 0 {
 		return errc
 	}
+	// The storage only knows what reached it, so a folder holding files saved
+	// here but not uploaded yet isn't empty.
+	if fs.hasUnsavedFilesUnder(path) {
+		fs.log.Debug("RemoteFs: Rmdir: folder holds files not on the storage yet: %v (%v)", remotePath, localPath)
+		return -fuse.ENOTEMPTY
+	}
 	fs.log.Info("Deleting folder: %v (%v)", remotePath, localPath)
 
 	return fs.deleteFolder(path)
@@ -651,11 +1002,22 @@ func (fs *RemoteFs) Rename(oldpath string, newpath string) (errc int) {
 	if !ok {
 		return -fuse.ENOENT
 	}
+	// A file the rename replaces, whose save is dropped once it is replaced. It
+	// mustn't upload over the new file meanwhile.
+	replaced, _ := fs.vfs.fetch(newpath)
+	if fs.pending != nil && replaced != node {
+		defer fs.holdRetries(replaced)()
+	}
 	if errc = fs.denyIfKnownReadOnlyParent(oldpath, "Rename"); errc != 0 {
 		return errc
 	}
 	if errc = fs.denyIfKnownReadOnlyParent(newpath, "Rename"); errc != 0 {
 		return errc
+	}
+	if fs.pending != nil && node.info.nodeType == nodeTypeDir {
+		// The saves under the folder move with it, so none of them may upload
+		// to the old path while the storage moves the folder.
+		defer fs.holdRetriesUnder(oldpath)()
 	}
 	unlockRangeMutation := fs.lockRangeMutation(oldpath, newpath)
 	rangeMutationLocked := true
@@ -696,12 +1058,19 @@ func (fs *RemoteFs) Rename(oldpath string, newpath string) (errc int) {
 
 		if !session.remoteCommitted && !session.uploadPathFixed {
 			// The first upload has not captured its final destination yet. Update the local path so its
-			// completion callback reads the new destination.
+			// completion callback reads the new destination. A save waiting for the storage records the
+			// new path first, so a restart can't upload it under the old one.
+			if fs.pending != nil && !fs.pending.moved(session.recordedPath, newpath, session.mtime) {
+				session.mu.Unlock()
+				node.writeMu.Unlock()
+				return -fuse.EIO
+			}
 			fs.rename(oldpath, newpath)
 			session.path = newpath
 			node.expireInfo()
 			session.mu.Unlock()
 			node.writeMu.Unlock()
+			fs.dropReplacedSave(replaced, node)
 			return errc
 		}
 
@@ -777,6 +1146,18 @@ func (fs *RemoteFs) Rename(oldpath string, newpath string) (errc int) {
 	rangeMutationLocked = true
 	fs.cancelRangeDownloads(oldpath, newpath)
 	fs.rename(oldpath, newpath)
+	fs.dropReplacedSave(replaced, node)
+	if fs.pending != nil {
+		// A delete of newpath waiting for the storage mustn't hide the file
+		// the rename put there.
+		fs.pending.dropDelete(newpath)
+	}
+	if node.info.nodeType == nodeTypeDir {
+		fs.moveSavesUnder(oldpath, newpath)
+		if fs.pending != nil {
+			fs.pending.moveDeletesUnder(oldpath, newpath)
+		}
+	}
 	_ = fs.cacheStore.Delete(oldpath)
 	_ = fs.cacheStore.Delete(newpath)
 	if session != nil {
@@ -784,9 +1165,132 @@ func (fs *RemoteFs) Rename(oldpath string, newpath string) (errc int) {
 		if err := node.finishWriteSessionRename(session, newpath, true); err != nil {
 			fs.log.Debug("RemoteFs: Rename: failed clearing retained write session for %v: %v", newpath, err)
 		}
+		if fs.pending != nil {
+			session.mu.Lock()
+			recordedPath, mtime := session.recordedPath, session.mtime
+			session.mu.Unlock()
+			fs.pending.moved(recordedPath, newpath, mtime)
+		}
 	}
 
 	return errc
+}
+
+// hasUnsavedFilesUnder reports whether files under dir have changes that
+// aren't on the storage yet.
+func (fs *RemoteFs) hasUnsavedFilesUnder(dir string) bool {
+	prefix := strings.TrimSuffix(dir, "/") + "/"
+	for _, node := range fs.vfs.writeSessionNodes() {
+		session := node.getWriteSession()
+		if session == nil {
+			continue
+		}
+		session.mu.Lock()
+		unsaved := strings.HasPrefix(session.path, prefix) && (session.dirty || session.uploadDeferred)
+		session.mu.Unlock()
+		if unsaved {
+			return true
+		}
+	}
+	return false
+}
+
+// keepSavedCopy keeps the last save of a file waiting for upload intact while
+// the file is edited again.
+func (fs *RemoteFs) keepSavedCopy(path string, session *writeSession) int {
+	if fs.pending == nil {
+		return 0
+	}
+	if err := fs.pending.keepSavedCopy(session); err != nil {
+		fs.log.Error("RemoteFs: failed to keep the waiting save of %v while it is edited: %v", path, err)
+		return -fuse.EIO
+	}
+	return 0
+}
+
+// moveSavesUnder moves the saves of files under a renamed folder with it, so
+// they upload to the folder's new path. A save that is uploading keeps the
+// path it started with.
+func (fs *RemoteFs) moveSavesUnder(oldDir string, newDir string) {
+	prefix := strings.TrimSuffix(oldDir, "/") + "/"
+	for _, child := range fs.vfs.writeSessionNodes() {
+		session := child.getWriteSession()
+		if session == nil {
+			continue
+		}
+		session.mu.Lock()
+		oldPath := session.path
+		if !strings.HasPrefix(oldPath, prefix) || session.uploading || session.finalizing || session.renaming {
+			session.mu.Unlock()
+			continue
+		}
+		newPath := path_lib.Join(newDir, strings.TrimPrefix(oldPath, prefix))
+		session.path = newPath
+		recordedPath, mtime := session.recordedPath, session.mtime
+		session.mu.Unlock()
+		fs.vfs.rename(oldPath, newPath)
+		if fs.pending != nil {
+			fs.pending.moved(recordedPath, newPath, mtime)
+		}
+	}
+}
+
+// holdRetries holds off retries of node's save, and waits for one that is
+// uploading, while the storage deletes or replaces the file. The returned
+// function lets retries go on.
+func (fs *RemoteFs) holdRetries(node *fsNode) func() {
+	if node == nil {
+		return func() {}
+	}
+	session := node.getWriteSession()
+	if session == nil {
+		return func() {}
+	}
+	session.mu.Lock()
+	session.retryHeld = true
+	session.mu.Unlock()
+	session.waitForRetry()
+	return func() {
+		session.mu.Lock()
+		session.retryHeld = false
+		session.mu.Unlock()
+	}
+}
+
+// holdRetriesUnder holds off retries of the saves under dir, and waits for the
+// ones uploading, while the storage moves the folder.
+func (fs *RemoteFs) holdRetriesUnder(dir string) func() {
+	prefix := strings.TrimSuffix(dir, "/") + "/"
+	var releases []func()
+	for _, node := range fs.vfs.writeSessionNodes() {
+		session := node.getWriteSession()
+		if session == nil {
+			continue
+		}
+		session.mu.Lock()
+		under := strings.HasPrefix(session.path, prefix)
+		session.mu.Unlock()
+		if under {
+			releases = append(releases, fs.holdRetries(node))
+		}
+	}
+	return func() {
+		for _, release := range releases {
+			release()
+		}
+	}
+}
+
+// dropReplacedSave drops the save of a file that a rename replaced, so only
+// the file that took its place is uploaded.
+func (fs *RemoteFs) dropReplacedSave(replaced *fsNode, renamed *fsNode) {
+	if replaced == nil || replaced == renamed || !replaced.hasActiveWriteSession() {
+		return
+	}
+	replaced.writeSessionCancelUpload()
+	if err := replaced.discardWriteSession(); err != nil {
+		fs.log.Debug("RemoteFs: Rename: failed dropping the save of the replaced %v: %v", replaced.path, err)
+	}
 }
 
 func (fs *RemoteFs) Utimens(path string, tmsp []fuse.Timespec) (errc int) {
@@ -848,8 +1352,7 @@ func (fs *RemoteFs) Create(path string, flags int, mode uint32) (errc int, fh ui
 			return errc, fh
 		}
 		fs.log.Debug("RemoteFs: Create: joining existing write session: %v (%v)", remotePath, localPath)
-		session := node.getWriteSession()
-		session.addHandle(fh)
+		session := node.joinWriteSession(fh)
 		fs.logWriteSessionMilestone(path, "create_join_existing_session", fh, session, "flags=%v mode=%o", fuseFlags, mode)
 		return errc, fh
 	}
@@ -948,8 +1451,7 @@ func (fs *RemoteFs) Open(path string, flags int) (errc int, fh uint64) {
 
 	// A node with an active write session is already in write-owned state.
 	// Additional write-capable handles join the session instead of being rejected.
-	if session := node.getWriteSession(); session != nil {
-		session.addHandle(fh)
+	if session := node.joinWriteSession(fh); session != nil {
 		fs.log.Debug("RemoteFs: Open: joined active write session for path=%v, fh=%v", path, fh)
 		fs.logWriteSessionMilestone(path, "open_join_existing_session", fh, session, "flags=%v", fuseFlags)
 		return errc, fh
@@ -961,7 +1463,7 @@ func (fs *RemoteFs) Open(path string, flags int) (errc int, fh uint64) {
 }
 
 func (fs *RemoteFs) fetchNodeWithParentRefresh(path string) (node *fsNode, errc int) {
-	if node, ok := fs.vfs.fetch(path); ok && !node.infoExpired() {
+	if node, ok := fs.vfs.fetch(path); ok && (!node.infoExpired() || node.hasDeferredUpload()) {
 		return node, 0
 	}
 
@@ -989,13 +1491,9 @@ func (fs *RemoteFs) Getattr(path string, stat *fuse.Stat_t, fh uint64) (errc int
 	// file browser until the upload completes, and a subsequent Getattr call succeeds, which
 	// is a bad user experience.
 	fs.vfs.handles.ExtendOpenHandleTtls()
-	if node, exists := fs.vfs.fetch(path); exists && !node.infoExpired() {
-		if session := node.getWriteSession(); session != nil {
-			snap := session.snapshot()
-			info := node.info
-			info.size = snap.currentSize
-			info.modTime = snap.mtime
-			getStat(info, stat, fs.vfs.uid, fs.vfs.gid)
+	if node, exists := fs.vfs.fetch(path); exists && (!node.infoExpired() || node.hasDeferredUpload()) {
+		if node.getWriteSession() != nil {
+			getStat(shownInfo(node), stat, fs.vfs.uid, fs.vfs.gid)
 			fs.log.Trace("RemoteFs: Getattr: returning cached write-session stat: path=%v, fh=%v, stat=%s", path, fh, formatFuseStat(stat))
 			return errc
 		}
@@ -1029,17 +1527,21 @@ func (fs *RemoteFs) Getattr(path string, stat *fuse.Stat_t, fh uint64) (errc int
 			return -fuse.ENOENT
 		}
 	}
-	if session := node.getWriteSession(); session != nil {
-		snap := session.snapshot()
-		info := node.info
-		info.size = snap.currentSize
-		info.modTime = snap.mtime
-		getStat(info, stat, fs.vfs.uid, fs.vfs.gid)
-		return errc
-	}
-	getStat(node.info, stat, fs.vfs.uid, fs.vfs.gid)
+	getStat(shownInfo(node), stat, fs.vfs.uid, fs.vfs.gid)
 
 	return errc
+}
+
+// shownInfo is node's info as the mount shows it: a file being written, or
+// whose save waits for the storage, shows its working copy's size and time.
+func shownInfo(node *fsNode) fsNodeInfo {
+	info := node.info
+	if session := node.getWriteSession(); session != nil {
+		snap := session.snapshot()
+		info.size = snap.currentSize
+		info.modTime = snap.mtime
+	}
+	return info
 }
 
 func (fs *RemoteFs) Truncate(path string, size int64, fh uint64) int {
@@ -1084,6 +1586,10 @@ func (fs *RemoteFs) truncate(path string, size int64, fh uint64) (errc int) {
 		return -fuse.EIO
 	}
 	defer session.endMutation()
+	session.waitForRetry()
+	if errc := fs.keepSavedCopy(path, session); errc != 0 {
+		return errc
+	}
 	path = session.snapshot().path
 	session.addHandle(fh)
 	unlockRangeMutation := fs.lockRangeMutation(requestedPath, path, node.path)
@@ -1329,6 +1835,10 @@ func (fs *RemoteFs) write(path string, buff []byte, ofst int64, fh uint64) (n in
 		return -fuse.EIO
 	}
 	defer session.endMutation()
+	session.waitForRetry()
+	if errc := fs.keepSavedCopy(path, session); errc != 0 {
+		return errc
+	}
 	path = session.snapshot().path
 	if created {
 		node.setPendingVisible()
@@ -1578,6 +2088,18 @@ func (fs *RemoteFs) flushWriteSession(path string, node *fsNode, fh uint64) (err
 		fs.logWriteSessionMilestone(path, "flush_clean", fh, session, "")
 		return 0
 	}
+	if session.uploadDeferred && !session.uploading && !session.finalizing && session.generation == session.deferredGeneration {
+		// Nothing changed since the save that waits for the storage, which the
+		// retries upload. They skip files that are open, so the last close
+		// starts them unless the storage is known not to answer.
+		closed := len(session.handles) == 0
+		session.mu.Unlock()
+		if closed && fs.pending != nil && (fs.offline == nil || !fs.offline.unreachable()) {
+			fs.pending.kick()
+		}
+		fs.logWriteSessionMilestone(path, "flush_save_waiting", fh, session, "")
+		return 0
+	}
 	if session.uploading || session.finalizing {
 		session.mu.Unlock()
 		fs.logWriteSessionMilestone(path, "flush_wait_existing_upload", fh, session, "")
@@ -1598,10 +2120,36 @@ func (fs *RemoteFs) flushWriteSession(path string, node *fsNode, fh uint64) (err
 	}
 	session.finalizing = true
 	session.uploading = true
+	mtime := session.mtime
 	session.mu.Unlock()
 	fs.logWriteSessionMilestone(path, "flush_start_finalize", fh, session, "")
+	parent, cancelAnswer := context.Background(), context.CancelFunc(func() {})
+	if fs.pending != nil {
+		newFile := node.isUnmaterialized()
+		fs.pending.record(session, path, mtime, newFile)
+		session.mu.Lock()
+		recorded := fs.pending.recorded(session.workingCopyPath)
+		session.mu.Unlock()
+		if recorded && fs.offline != nil && fs.offline.unreachable() {
+			// The storage didn't answer moments ago, so the save waits for it
+			// without trying.
+			session.mu.Lock()
+			session.uploadGeneration = session.generation
+			session.mu.Unlock()
+			node.writeSessionDeferUpload(newFile)
+			fs.pending.retryLater()
+			fs.logWriteSessionMilestone(path, "flush_save_waiting_offline", fh, session, "")
+			return 0
+		}
+		// A save the storage doesn't start answering within offlineRemoteTimeout
+		// waits for it, and the retries upload it without that limit.
+		parent, cancelAnswer = newAnswerContext(offlineRemoteTimeout)
+	}
 
-	go fs.finalizeUploadFromWorkingCopy(path, node, session, fh)
+	go func() {
+		defer cancelAnswer()
+		fs.finalizeUploadFromWorkingCopy(parent, path, node, session, fh)
+	}()
 
 	if err := node.waitForUploadWithProgressTimeout(fsyncTimeout); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -1619,7 +2167,7 @@ func (fs *RemoteFs) flushWriteSession(path string, node *fsNode, fh uint64) (err
 	return 0
 }
 
-func (fs *RemoteFs) finalizeUploadFromWorkingCopy(path string, node *fsNode, session *writeSession, fh uint64) {
+func (fs *RemoteFs) finalizeUploadFromWorkingCopy(parent context.Context, path string, node *fsNode, session *writeSession, fh uint64) {
 	localPath, remotePath := fs.paths(path)
 	fs.log.Info("Starting upload from working copy: %v (%v)", remotePath, localPath)
 	fs.logWriteSessionMilestone(path, "upload_finalize_started", fh, session, "")
@@ -1637,7 +2185,7 @@ func (fs *RemoteFs) finalizeUploadFromWorkingCopy(path string, node *fsNode, ses
 	}
 	defer reader.Close()
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 
 	if _, ok := node.writeSessionStartUpload(cancel, transfer); !ok {
@@ -1651,6 +2199,7 @@ func (fs *RemoteFs) finalizeUploadFromWorkingCopy(path string, node *fsNode, ses
 
 	session.mu.Lock()
 	mtime := session.mtime
+	workingCopyPath := session.workingCopyPath
 	session.mu.Unlock()
 
 	uploaded, err := fs.uploadWorkingCopyWithSDK(ctx, node, path, reader, mtime, fh)
@@ -1675,11 +2224,45 @@ func (fs *RemoteFs) finalizeUploadFromWorkingCopy(path string, node *fsNode, ses
 		)
 		fs.logWriteSessionMilestone(path, "upload_failed", fh, session, "err=%q class=%s mapped_errc=%d mapped_errno=%s message=%q", err.Error(), class, mappedErrc, formatFuseErrno(mappedErrc), uploadLogMessage(err))
 		transfer.Error(err, transferredBytesUnchanged)
-		node.clearPendingVisible()
+		canceled := errors.Is(err, context.Canceled)
+		if fs.pending != nil && !canceled && uploadWaitsForStorage(err) && fs.pending.recorded(workingCopyPath) {
+			// The save stays on this computer and is uploaded when the storage
+			// can be reached again. Without its record a restart would lose it,
+			// so it fails like any upload instead.
+			fs.log.Info("Upload of %v (%v) will be retried when the storage can be reached", remotePath, localPath)
+			node.writeSessionDeferUpload(node.isUnmaterialized())
+			if fs.offline != nil && offlineFallbackAllowed(err) {
+				fs.offline.markUnreachable()
+			}
+			fs.pending.retryLater()
+			return
+		}
+		session.mu.Lock()
+		acknowledged := session.uploadDeferred
+		session.mu.Unlock()
+		if !acknowledged {
+			node.clearPendingVisible()
+		}
 		_ = node.writeSessionFinishUpload(session.snapshot().currentSize, err)
+		if fs.pending != nil && !canceled {
+			if acknowledged {
+				// The app was told this save worked, so it stays on this computer,
+				// readable, and is tried again when the drive mounts next.
+				fs.log.Error("The storage refused the save of %v (%v), which stays on this computer: %s", remotePath, localPath, uploadLogMessage(err))
+			} else {
+				// A retry wouldn't fix this, and the app gets the error. A
+				// canceled upload keeps its record: the mount is stopping, or
+				// the file is being deleted.
+				fs.pending.forgetSession(session, workingCopyPath)
+			}
+		}
 		return
 	}
 	fs.logWriteSessionMilestone(path, "upload_succeeded", fh, session, "size=%d", uploaded.size)
+	if fs.offline != nil {
+		// The storage answers, so saves waiting for it go up too.
+		fs.offline.markReachable()
+	}
 	unlockRangeMutation := fs.lockRangeMutation(path, node.path)
 	defer unlockRangeMutation()
 	node.markMaterialized()
@@ -1711,6 +2294,9 @@ func (fs *RemoteFs) finalizeUploadFromWorkingCopy(path string, node *fsNode, ses
 	fs.log.Info("Upload completed from working copy: %v (%v)", remotePath, localPath)
 	transfer.Complete(sessionSnapshot.currentSize)
 	_ = node.writeSessionFinishUpload(uploaded.size, nil)
+	if fs.pending != nil {
+		fs.pending.forgetSession(session, workingCopyPath)
+	}
 	fs.logWriteSessionMilestone(path, "upload_finalize_completed", fh, session, "size=%d", uploaded.size)
 }
 
@@ -1730,8 +2316,9 @@ func (fs *RemoteFs) uploadWorkingCopyWithSDK(ctx context.Context, node *fsNode, 
 		file.UploadWithReaderAt(reader),
 		file.UploadWithSize(fileInfo.Size()),
 		file.UploadWithProvidedMtime(mtime),
-		file.UploadWithProgress(fs.uploadProgressFunc(node)),
+		file.UploadWithProgress(answeredProgress(ctx, fs.uploadProgressFunc(node))),
 		file.WithUploadStartedCallback(func(part files_sdk.FileUploadPart) {
+			storageAnswered(ctx)
 			fs.log.Debug("RemoteFs: Uploading part number %d, of: %v, ref: '%v'", part.PartNumber, remotePath, part.Ref)
 			node.captureRef(part.Ref)
 		}),
@@ -1770,7 +2357,7 @@ func (fs *RemoteFs) uploadWorkingCopyToProvider(ctx context.Context, node *fsNod
 		}
 		writeReader = &progressReader{
 			reader:   reader,
-			progress: fs.uploadProgressFunc(node),
+			progress: answeredProgress(ctx, fs.uploadProgressFunc(node)),
 		}
 	}
 	remotePath := fs.remotePath(path)
@@ -1795,6 +2382,16 @@ func (fs *RemoteFs) finalizeUploadPathAndRef(node *fsNode) (string, string) {
 
 func (fs *RemoteFs) logUploadFailure(prefix string, remotePath string, localPath string, err error) {
 	fs.log.Error("%s: %v (%v): %s", prefix, remotePath, localPath, uploadLogMessage(err))
+}
+
+// uploadWaitsForStorage reports whether a failed upload can wait for the
+// storage: it couldn't be reached, or it answered that it can't take the
+// upload for now. A storage that refused the upload doesn't make it wait.
+func uploadWaitsForStorage(err error) bool {
+	if classified, ok := lib.ClassifyS3Error(err); ok {
+		return classified.Retryable
+	}
+	return offlineFallbackAllowed(err)
 }
 
 func uploadLogMessage(err error) string {
@@ -1870,7 +2467,7 @@ func (fs *RemoteFs) Release(path string, fh uint64) (errc int) {
 				return errc
 			}
 			if remaining == 0 {
-				if err := node.clearWriteSession(); err != nil {
+				if err := node.clearIdleWriteSession(session); err != nil {
 					fs.log.Debug("RemoteFs: Release: failed clearing write session for %v: %v", path, err)
 				}
 			}
@@ -1956,7 +2553,7 @@ func (fs *RemoteFs) Readdir(path string,
 	for _, entryPath := range entries {
 		if entryNode, ok := fs.vfs.fetch(entryPath); ok {
 			fs.log.Trace("RemoteFs: Readdir: Calling fill for entry: %v (%v)", entryPath, entryPath)
-			fill(path_lib.Base(entryPath), getStat(entryNode.info, nil, fs.vfs.uid, fs.vfs.gid), 0)
+			fill(path_lib.Base(entryPath), getStat(shownInfo(entryNode), nil, fs.vfs.uid, fs.vfs.gid), 0)
 		} else {
 			// This can happen if the OS has opened multiple handles for a single node, and Unlink
 			// is called on a path before all the handles are Released. In this case, the node will
@@ -2004,7 +2601,16 @@ func (fs *RemoteFs) Fsync(path string, datasync bool, fh uint64) (errc int) {
 			fs.log.Debug("RemoteFs: Fsync: poisoned write session for path=%v: %s", path, uploadLogMessage(err))
 			return -fuse.EIO
 		}
-		return fs.flushWriteSession(path, node, fh)
+		if errc := fs.flushWriteSession(path, node, fh); errc != 0 || fs.pending == nil {
+			return errc
+		}
+		// A save that waits for the storage is only on this computer, so it
+		// goes to the disk before the app is told it is safe.
+		if err := fs.pending.sync(session); err != nil {
+			fs.log.Error("Failed to write the save of %v to the disk: %v", fs.remotePath(path), err)
+			return -fuse.EIO
+		}
+		return 0
 	}
 
 	if fh != ^uint64(0) {
@@ -2037,6 +2643,10 @@ func (fs *RemoteFs) uploadProgressFuncWithTransfer(node *fsNode, transfer *trans
 // this is a convenience method for uploading a file from the local file system to the remote backend
 // for use by the Rename operation when moving a file from the LocalFs to the RemoteFs.
 func (fs *RemoteFs) uploadFile(src, dst string) error {
+	return fs.uploadFileContext(context.Background(), src, dst)
+}
+
+func (fs *RemoteFs) uploadFileContext(parent context.Context, src, dst string) error {
 	fs.log.Debug("Uploading file: %v to %v", src, dst)
 
 	uploadFile, err := os.Open(src)
@@ -2054,7 +2664,7 @@ func (fs *RemoteFs) uploadFile(src, dst string) error {
 	localPath, remotePath := fs.paths(dst)
 	transfer := fs.newTransferReporter(events.TransferDirectionUpload, dst, fileInfo.Size())
 	transfer.Queued()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 
 	node := fs.vfs.getOrCreate(dst, nodeTypeFile)
@@ -2064,7 +2674,7 @@ func (fs *RemoteFs) uploadFile(src, dst string) error {
 			var writeErr error
 			uploadReader := &progressReader{
 				reader:   uploadFile,
-				progress: fs.uploadProgressFuncWithTransfer(node, transfer),
+				progress: answeredProgress(ctx, fs.uploadProgressFuncWithTransfer(node, transfer)),
 			}
 			uploaded, writeErr = fs.providerBackend.Write(ctx, remotePath, uploadReader, fileInfo.Size(), fileInfo.ModTime())
 			return writeErr
@@ -2132,8 +2742,9 @@ func (fs *RemoteFs) uploadFile(src, dst string) error {
 				file.UploadWithSize(fileInfo.Size()),
 				file.UploadWithDestinationPath(remotePath),
 				file.UploadWithProvidedMtime(fileInfo.ModTime()),
-				file.UploadWithProgress(fs.uploadProgressFuncWithTransfer(node, transfer)),
+				file.UploadWithProgress(answeredProgress(ctx, fs.uploadProgressFuncWithTransfer(node, transfer))),
 				file.WithUploadStartedCallback(func(part files_sdk.FileUploadPart) {
+					storageAnswered(ctx)
 					fs.log.Debug("RemoteFs: uploadFile: uploading part number %d, of: %v, ref: '%v'", part.PartNumber, remotePath, part.Ref)
 				}),
 			}
@@ -2342,6 +2953,12 @@ func (fs *RemoteFs) lock(node *fsNode, fh uint64) (errc int) {
 	if ok {
 		if fs.currentUserId == linfo.Lock.UserId {
 			node.setLockOwner(linfo.Lock.Username)
+			fs.lockMapMutex.Lock()
+			if linfo.unlockWaits {
+				// The storage still has the lock, which this handle takes over.
+				linfo.Fh, linfo.unlockWaits = fh, false
+			}
+			fs.lockMapMutex.Unlock()
 			fs.log.Debug("RemoteFs: lock: reusing existing same-user lock for %v (%v) fh=%v", remotePath, localPath, fh)
 			fs.logWriteSessionMilestone(node.path, "lock_reused_same_user", fh, nil, "owner=%q", linfo.Lock.Username)
 			return 0
@@ -2370,6 +2987,20 @@ func (fs *RemoteFs) lock(node *fsNode, fh uint64) (errc int) {
 		}
 	}
 
+	// While the storage can't be reached, the file is written without a lock,
+	// as ExpanDrive v1 always did, and its save waits for the storage.
+	if fs.offline != nil && fs.offline.unreachable() {
+		fs.log.Debug("RemoteFs: lock: no lock for %v (%v) while the storage can't be reached, fh=%v", remotePath, localPath, fh)
+		fs.logWriteSessionMilestone(node.path, "lock_skipped_unreachable", fh, nil, "")
+		return 0
+	}
+	lockCtx := context.Background()
+	if fs.offline != nil {
+		var cancel context.CancelFunc
+		lockCtx, cancel = newAnswerDeadline(offlineRemoteTimeout)
+		defer cancel()
+	}
+
 	// Make API call without holding lockMapMutex
 	var lock files_sdk.Lock
 	var err error
@@ -2381,12 +3012,18 @@ func (fs *RemoteFs) lock(node *fsNode, fh uint64) (errc int) {
 			Exclusive:            lib.Ptr(true),
 			Recursive:            lib.Ptr(false),
 			Timeout:              fileLockSeconds,
-		})
+		}, files_sdk.WithContext(lockCtx))
 		return err
 	})
 	if errors.Is(err, lim.ErrNoSlotsAvailable) {
 		fs.logWriteSessionMilestone(node.path, "lock_create_no_slots", fh, nil, "errc=%d errno=%s", -fuse.EAGAIN, formatFuseErrno(-fuse.EAGAIN))
 		return -fuse.EAGAIN
+	}
+	if err != nil && fs.offline != nil && offlineFallbackAllowed(err) {
+		fs.offline.markUnreachable()
+		fs.log.Debug("RemoteFs: lock: no lock for %v (%v), the storage didn't answer: %v", remotePath, localPath, err)
+		fs.logWriteSessionMilestone(node.path, "lock_skipped_unreachable", fh, nil, "")
+		return 0
 	}
 
 	if files_sdk.IsExist(err) {
@@ -2467,17 +3104,33 @@ func (fs *RemoteFs) unlock(path string, fh uint64) (errc int) {
 	localPath, remotePath := fs.paths(path)
 	fs.log.Debug("RemoteFs: unlock: file %v (%v)", remotePath, localPath)
 
+	if fs.offline != nil && fs.offline.unreachable() {
+		fs.unlockLater(path, lockInfo, fh)
+		return errc
+	}
+	unlockCtx := context.Background()
+	if fs.offline != nil {
+		var cancel context.CancelFunc
+		unlockCtx, cancel = newAnswerDeadline(offlineRemoteTimeout)
+		defer cancel()
+	}
+
 	// Make API call without holding lockMapMutex
 	fs.logWriteSessionMilestone(path, "unlock_delete_started", fh, nil, "")
 	err := fs.ops.TryWithLimit(context.Background(), lim.FuseOpOther, func(ctx context.Context) error {
 		return fs.backend.deleteLock(files_sdk.LockDeleteParams{
 			Path:  remotePath,
 			Token: lockInfo.Lock.Token,
-		})
+		}, files_sdk.WithContext(unlockCtx))
 	})
 	if errors.Is(err, lim.ErrNoSlotsAvailable) {
 		fs.logWriteSessionMilestone(path, "unlock_delete_no_slots", fh, nil, "errc=%d errno=%s", -fuse.EAGAIN, formatFuseErrno(-fuse.EAGAIN))
 		return -fuse.EAGAIN
+	}
+	if err != nil && fs.offline != nil && offlineFallbackAllowed(err) {
+		fs.offline.markUnreachable()
+		fs.unlockLater(path, lockInfo, fh)
+		return errc
 	}
 
 	if files_sdk.IsNotExist(err) {
@@ -2508,6 +3161,33 @@ func (fs *RemoteFs) unlock(path string, fh uint64) (errc int) {
 	fs.logWriteSessionMilestone(path, "unlock_deleted", fh, nil, "")
 
 	return errc
+}
+
+// unlockLater keeps the lock of a file closed while the storage can't be
+// reached, so unlockWaiting deletes it once the storage answers again. The
+// storage would refuse to lock the file again until then.
+func (fs *RemoteFs) unlockLater(path string, info *lockInfo, fh uint64) {
+	fs.lockMapMutex.Lock()
+	info.unlockWaits = true
+	fs.lockMapMutex.Unlock()
+	fs.log.Info("Unlocking %v waits for the storage", fs.remotePath(path))
+	fs.logWriteSessionMilestone(path, "unlock_waits", fh, nil, "")
+}
+
+// unlockWaiting deletes the locks of files closed while the storage couldn't
+// be reached.
+func (fs *RemoteFs) unlockWaiting() {
+	waiting := make(map[string]uint64)
+	fs.lockMapMutex.Lock()
+	for path, info := range fs.lockMap {
+		if info.unlockWaits {
+			waiting[path] = info.Fh
+		}
+	}
+	fs.lockMapMutex.Unlock()
+	for path, fh := range waiting {
+		fs.unlock(path, fh)
+	}
 }
 
 func (fs *RemoteFs) paths(path string) (string, string) {
@@ -2755,6 +3435,18 @@ func (fs *RemoteFs) loadParent(path string) (errc int) {
 	return fs.loadDir(parent)
 }
 
+// knownFolder is the folder at path as this computer knows it, for while the
+// storage can't be reached: from its saved listing, or as this run last saw it.
+func (fs *RemoteFs) knownFolder(path string) (*fsNode, bool) {
+	if saved, ok := fs.offline.savedFolder(path); ok {
+		return fs.createNode(path, saved), true
+	}
+	if node, ok := fs.vfs.fetch(path); ok && node.currentInfo().nodeType == nodeTypeDir {
+		return node, true
+	}
+	return nil, false
+}
+
 func (fs *RemoteFs) findDir(path string) (node *fsNode, errc int) {
 	remotePath := fs.remotePath(path)
 
@@ -2771,12 +3463,16 @@ func (fs *RemoteFs) findDir(path string) (node *fsNode, errc int) {
 	}
 
 	findCtx := context.Background()
-	if k := fs.offline; k != nil && k.active() {
-		if saved, ok := k.savedFolder(path); ok && k.unreachable() {
-			return fs.createNode(path, saved), 0
+	if k := fs.offline; k != nil {
+		if k.unreachable() {
+			if node, ok := fs.knownFolder(path); ok {
+				return node, 0
+			}
+			fs.log.Debug("RemoteFs: findDir: the storage can't be reached for %v", path)
+			return nil, -fuse.EIO
 		}
 		var cancel context.CancelFunc
-		findCtx, cancel = k.remoteContext(path)
+		findCtx, cancel = newAnswerDeadline(offlineRemoteTimeout)
 		defer cancel()
 	}
 	var item files_sdk.File
@@ -2794,11 +3490,10 @@ func (fs *RemoteFs) findDir(path string) (node *fsNode, errc int) {
 		errc = -fuse.ENOENT
 		return node, errc
 	}
-	if k := fs.offline; k != nil && k.active() && offlineFallbackAllowed(err) {
+	if k := fs.offline; k != nil && offlineFallbackAllowed(err) {
 		k.markUnreachable()
-		// A folder known from a saved listing shows while the storage can't be reached.
-		if saved, ok := k.savedFolder(path); ok {
-			return fs.createNode(path, saved), 0
+		if node, ok := fs.knownFolder(path); ok {
+			return node, 0
 		}
 	}
 	// A found folder doesn't mark the storage as reachable: provider backends
@@ -2846,6 +3541,12 @@ func (fs *RemoteFs) loadDir(node *fsNode) (errc int) {
 		if errors.Is(err, lim.ErrNoSlotsAvailable) {
 			return -fuse.EAGAIN
 		}
+		if err != nil && fs.offline != nil && offlineFallbackAllowed(err) && node.listed.Load() {
+			// The storage didn't answer, so the folder shows its last listing.
+			// It stays expired, so the next listing asks the storage again.
+			fs.log.Debug("RemoteFs: loadDir: showing the last listing of %v: %v", node.path, err)
+			return 0
+		}
 		if errc = fs.handleError(node.path, err); errc != 0 {
 			return errc
 		}
@@ -2878,9 +3579,12 @@ func (fs *RemoteFs) listDirContext(listCtx context.Context, path string) (childP
 				storageAnswered(listCtx)
 			}
 			item := it.File()
-			items = append(items, item)
-
 			childPath := path_lib.Join(path, item.DisplayName)
+			if fs.pending != nil && fs.pending.deleteWaits(childPath) {
+				// Deleted here, and the delete waits for the storage.
+				continue
+			}
+			items = append(items, item)
 			childPaths[childPath] = struct{}{}
 
 			fs.createNode(childPath, item)

@@ -550,8 +550,8 @@ func (k *offlineKeeper) savedFolder(path string) (files_sdk.File, bool) {
 	return files_sdk.File{}, false
 }
 
-// active reports whether anything is kept, which is when the mount answers from
-// what it saved instead of waiting for storage that can't be reached.
+// active reports whether anything is kept, which is when the mount can start
+// without the storage.
 func (k *offlineKeeper) active() bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -601,31 +601,22 @@ func (k *offlineKeeper) markUnreachable() {
 
 func (k *offlineKeeper) markReachable() {
 	k.mu.Lock()
-	if k.wasUnreachable {
+	was := k.wasUnreachable
+	if was {
 		k.fs.log.Info("offline: the storage can be reached again")
 	}
 	k.unreachableUntil = time.Time{}
 	k.wasUnreachable = false
 	k.mu.Unlock()
-}
-
-// remoteContext limits how long a call to the storage for path may wait for
-// an answer: a path with a saved listing, or a call made while the storage was
-// just unreachable, gives up when the storage hasn't answered after
-// offlineRemoteTimeout.
-func (k *offlineKeeper) remoteContext(path string) (context.Context, context.CancelFunc) {
-	path = cleanMountPath(path)
-	k.mu.Lock()
-	_, saved := k.listingLocked(path)
-	if !saved {
-		_, saved = k.entryLocked(path)
+	if !was {
+		return
 	}
-	bounded := saved || k.wasUnreachable
-	k.mu.Unlock()
-	if !bounded {
-		return context.Background(), func() {}
+	if k.fs.pending != nil {
+		// Saves made meanwhile go up now.
+		k.fs.pending.kick()
 	}
-	return newAnswerDeadline(offlineRemoteTimeout)
+	// And the locks of files closed meanwhile are deleted.
+	go k.fs.unlockWaiting()
 }
 
 // answerDeadline is a context that gives up when the storage hasn't answered
@@ -670,10 +661,25 @@ func (d *answerDeadline) Err() error {
 
 func (d *answerDeadline) Value(any) any { return nil }
 
+// answerDeadlineKey finds the answerDeadline of a context made from one.
+type answerDeadlineKey struct{}
+
+// newAnswerContext returns a context that gives up when the storage hasn't
+// answered within timeout. Contexts made from it lift the timeout with
+// storageAnswered.
+func newAnswerContext(timeout time.Duration) (context.Context, context.CancelFunc) {
+	d, cancel := newAnswerDeadline(timeout)
+	return context.WithValue(d, answerDeadlineKey{}, d), cancel
+}
+
 // storageAnswered lifts the timeout of ctx, when it has one, once the storage
 // answered.
 func storageAnswered(ctx context.Context) {
-	if d, ok := ctx.(*answerDeadline); ok {
+	d, ok := ctx.(*answerDeadline)
+	if !ok {
+		d, ok = ctx.Value(answerDeadlineKey{}).(*answerDeadline)
+	}
+	if ok {
 		d.timer.Stop()
 	}
 }
@@ -724,6 +730,17 @@ func (k *offlineKeeper) renameInListingsLocked(oldPath, newPath string) {
 	}
 	to.Entries = append(to.Entries, *moved)
 	k.saveListingOrLogLocked(to)
+}
+
+// forgetEntry leaves path out of its folder's saved listing, as when the file
+// is deleted here while the storage can't be reached.
+func (k *offlineKeeper) forgetEntry(path string) {
+	path = cleanMountPath(path)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if listing, ok := k.listingLocked(path_lib.Dir(path)); ok {
+		k.saveListingOrLogLocked(listingWithout(listing, path_lib.Base(path)))
+	}
 }
 
 // listingWithout returns a copy of listing without name. Saved listings don't
@@ -1224,21 +1241,22 @@ func (k *offlineKeeper) notify(path string) {
 }
 
 // listDirOrSaved lists a folder from the storage, or shows its saved listing
-// when the storage can't be reached.
+// when the storage can't be reached. The listing gives up when the storage
+// hasn't started answering after offlineRemoteTimeout. loadDir then shows the
+// folder's last listing, when it was listed before.
 func (fs *RemoteFs) listDirOrSaved(path string) (map[string]struct{}, error) {
 	k := fs.offline
-	if k == nil || !k.active() {
+	if k == nil {
 		return fs.listDir(path)
 	}
 	if k.unreachable() {
 		if childPaths, ok := k.savedChildren(path); ok {
 			return childPaths, nil
 		}
-		// Folders that aren't saved fail right away while the storage can't
-		// be reached, instead of waiting for it.
+		// Other folders don't wait for the storage while it can't be reached.
 		return nil, errStorageUnreachable
 	}
-	ctx, cancel := k.remoteContext(path)
+	ctx, cancel := newAnswerDeadline(offlineRemoteTimeout)
 	defer cancel()
 	childPaths, err := fs.listDirContext(ctx, path)
 	if err == nil {
