@@ -10,6 +10,7 @@ import (
 	"os"
 	path_lib "path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -48,7 +49,7 @@ func newPendingTestFs(t *testing.T, storage *offlineStorage, cacheDir string) (*
 		if storage.down {
 			return uploadedFileMetadata{}, errOfflineTestUnreachable
 		}
-		storage.files[path] = data
+		storage.upload(path, data, mtime)
 		return testUploadedMetadata(int64(len(data)), mtime), nil
 	}
 	keeper, err := newOfflineKeeper(fs)
@@ -887,6 +888,8 @@ func TestStoppingTheMountEndsARetryUnderWay(t *testing.T) {
 		ended.Store(true)
 		return uploadedFileMetadata{}, ctx.Err()
 	}
+	// The storage answers the retry's check, and the upload hangs.
+	storage.setDown(false)
 	fs.pending.kick()
 	<-started
 	stop()
@@ -1463,5 +1466,466 @@ func TestListingShowsTheSizeOfSavesWaitingForTheStorage(t *testing.T) {
 	}
 	if sizes["a.txt"] != int64(len("alpha edited")) || sizes["new.txt"] != int64(len("made offline")) {
 		t.Fatalf("/docs lists sizes %v, want the saved sizes 12 and 12", sizes)
+	}
+}
+
+func TestWaitingSaveOfAFileChangedOnTheStorageUploadsNextToIt(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/a.txt", 5, " edited", false); errc != 0 {
+		t.Fatalf("saving a.txt offline: errno %d", errc)
+	}
+	// Someone else saves a.txt on the storage meanwhile.
+	storage.set("/docs/a.txt", "changed elsewhere")
+
+	storageAnswersAgain(fs, storage)
+	waitUntil(t, "this computer's version is uploaded next to theirs", func() bool {
+		got, _ := storedContent(storage, "/docs/a_2.txt")
+		return got == "alpha edited"
+	})
+	if got, _ := storedContent(storage, "/docs/a.txt"); got != "changed elsewhere" {
+		t.Fatalf("a.txt on the storage = %q, want their version kept", got)
+	}
+	waitUntil(t, "the save's record is removed", func() bool { return pendingRecordCount(t, fs) == 0 })
+	if got := readMountFile(t, fs, "/docs/a.txt"); got != "changed elsewhere" {
+		t.Fatalf("a.txt on the drive = %q, want their version", got)
+	}
+	if got := readMountFile(t, fs, "/docs/a_2.txt"); got != "alpha edited" {
+		t.Fatalf("a_2.txt on the drive = %q", got)
+	}
+}
+
+func TestNewFileSavedOfflineWhoseNameIsTakenUploadsNextToIt(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha", "/docs/new_2.txt": "taken too"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/new.txt", 0, "mine", true); errc != 0 {
+		t.Fatalf("saving new.txt offline: errno %d", errc)
+	}
+	storage.set("/docs/new.txt", "theirs")
+
+	storageAnswersAgain(fs, storage)
+	waitUntil(t, "the new file is uploaded under the next free name", func() bool {
+		got, _ := storedContent(storage, "/docs/new_3.txt")
+		return got == "mine"
+	})
+	for path, want := range map[string]string{"/docs/new.txt": "theirs", "/docs/new_2.txt": "taken too"} {
+		if got, _ := storedContent(storage, path); got != want {
+			t.Fatalf("%v on the storage = %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestWaitingSaveOfAFileChangedOnTheStorageUploadsNextToItAfterARestart(t *testing.T) {
+	cacheDir := privateTempDir(t)
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	first, stopFirst := newPendingTestFs(t, storage, cacheDir)
+	readMountFile(t, first, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, first, "/docs/a.txt", 5, " edited", false); errc != 0 {
+		t.Fatalf("saving a.txt offline: errno %d", errc)
+	}
+	stopFirst()
+	storage.set("/docs/a.txt", "changed elsewhere")
+
+	second, _ := newPendingTestFs(t, storage, cacheDir)
+	storageAnswersAgain(second, storage)
+	waitUntil(t, "this computer's version is uploaded next to theirs", func() bool {
+		got, _ := storedContent(storage, "/docs/a_2.txt")
+		return got == "alpha edited"
+	})
+	if got, _ := storedContent(storage, "/docs/a.txt"); got != "changed elsewhere" {
+		t.Fatalf("a.txt on the storage = %q, want their version kept", got)
+	}
+}
+
+func TestSaveWaitingAfterAnUploadOfTheSameOpenFileReplacesIt(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	errc, fh := fs.Open("/docs/a.txt", fuse.O_RDWR)
+	if errc != 0 {
+		t.Fatalf("Open: errno %d", errc)
+	}
+	fs.Write("/docs/a.txt", []byte(" one"), 5, fh)
+	if errc := fs.Flush("/docs/a.txt", fh); errc != 0 {
+		t.Fatalf("first save: errno %d", errc)
+	}
+	if got, _ := storedContent(storage, "/docs/a.txt"); got != "alpha one" {
+		t.Fatalf("a.txt on the storage = %q after the first save", got)
+	}
+	storage.setDown(true)
+	fs.Write("/docs/a.txt", []byte(" two"), 9, fh)
+	if errc := fs.Release("/docs/a.txt", fh); errc != 0 {
+		t.Fatalf("second save offline: errno %d", errc)
+	}
+
+	// The storage still has this computer's first save, so the second one
+	// replaces it.
+	storageAnswersAgain(fs, storage)
+	waitUntil(t, "the second save is uploaded", func() bool {
+		got, _ := storedContent(storage, "/docs/a.txt")
+		return got == "alpha one two"
+	})
+	if _, ok := storedContent(storage, "/docs/a_2.txt"); ok {
+		t.Fatal("the second save was uploaded as a_2.txt")
+	}
+}
+
+// waitingWorkingCopy returns the path of the only working copy waiting for
+// the storage in fs's disk cache.
+func waitingWorkingCopy(t *testing.T, fs *RemoteFs) string {
+	t.Helper()
+	records, err := filepath.Glob(filepath.Join(fs.pending.dir, "*"+pendingRecordSuffix))
+	if err != nil || len(records) != 1 {
+		t.Fatalf("records = %v, %v, want 1", records, err)
+	}
+	return strings.TrimSuffix(records[0], pendingRecordSuffix)
+}
+
+func TestSaveWhoseWorkingCopyChangedAfterItIsKeptAside(t *testing.T) {
+	cacheDir := privateTempDir(t)
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	first, stopFirst := newPendingTestFs(t, storage, cacheDir)
+	readMountFile(t, first, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, first, "/docs/a.txt", 5, " edited", false); errc != 0 {
+		t.Fatalf("saving a.txt offline: errno %d", errc)
+	}
+	workingCopy := waitingWorkingCopy(t, first)
+	stopFirst()
+	// A write after the save that was never saved, as a crash leaves.
+	f, err := os.OpenFile(workingCopy, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(" half"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	storage.setDown(false)
+	second, _ := newPendingTestFs(t, storage, cacheDir)
+	if n := pendingRecordCount(t, second); n != 0 {
+		t.Fatalf("%d records left, want the save kept aside", n)
+	}
+	recovered := filepath.Join(filepath.Dir(second.pending.dir), recoveredDir, filepath.Base(workingCopy))
+	if data, err := os.ReadFile(recovered); err != nil || string(data) != "alpha edited half" {
+		t.Fatalf("kept aside = %q, %v", data, err)
+	}
+	if n, err := CountUnsentFiles(cacheDir); err != nil || n != 1 {
+		t.Fatalf("CountUnsentFiles = %d, %v, want 1", n, err)
+	}
+	second.pending.kick()
+	time.Sleep(100 * time.Millisecond)
+	if got, _ := storedContent(storage, "/docs/a.txt"); got != "alpha" {
+		t.Fatalf("a.txt on the storage = %q, want it untouched", got)
+	}
+}
+
+func TestSaveWithAnUnreadableRecordIsKeptAside(t *testing.T) {
+	cacheDir := privateTempDir(t)
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	first, stopFirst := newPendingTestFs(t, storage, cacheDir)
+	readMountFile(t, first, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, first, "/docs/new.txt", 0, "made offline", true); errc != 0 {
+		t.Fatalf("saving new.txt offline: errno %d", errc)
+	}
+	workingCopy := waitingWorkingCopy(t, first)
+	stopFirst()
+	if err := os.WriteFile(workingCopy+pendingRecordSuffix, []byte("{\"pa"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	second, _ := newPendingTestFs(t, storage, cacheDir)
+	recovered := filepath.Join(filepath.Dir(second.pending.dir), recoveredDir, filepath.Base(workingCopy))
+	if data, err := os.ReadFile(recovered); err != nil || string(data) != "made offline" {
+		t.Fatalf("kept aside = %q, %v", data, err)
+	}
+	if n, err := CountUnsentFiles(cacheDir); err != nil || n != 1 {
+		t.Fatalf("CountUnsentFiles = %d, %v, want 1", n, err)
+	}
+}
+
+func TestCountUnsentFilesCountsWaitingSaves(t *testing.T) {
+	cacheDir := privateTempDir(t)
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, cacheDir)
+	readMountFile(t, fs, "/docs/a.txt")
+	if n, err := CountUnsentFiles(cacheDir); err != nil || n != 0 {
+		t.Fatalf("CountUnsentFiles = %d, %v before any save", n, err)
+	}
+	storage.setDown(true)
+	for _, name := range []string{"/docs/one.txt", "/docs/two.txt"} {
+		if errc := saveMountFile(t, fs, name, 0, "offline", true); errc != 0 {
+			t.Fatalf("saving %v offline: errno %d", name, errc)
+		}
+	}
+	// A delete waiting for the storage loses no file.
+	if errc := fs.Unlink("/docs/a.txt"); errc != 0 {
+		t.Fatalf("Unlink: errno %d", errc)
+	}
+	if n, err := CountUnsentFiles(cacheDir); err != nil || n != 2 {
+		t.Fatalf("CountUnsentFiles = %d, %v, want 2", n, err)
+	}
+	if n, err := CountUnsentFiles(privateTempDir(t)); err != nil || n != 0 {
+		t.Fatalf("CountUnsentFiles of an empty cache = %d, %v", n, err)
+	}
+}
+
+func TestFreeNumberedPathKeepsTheExtension(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha", "/docs/a_2.txt": "x", "/docs/.profile": "p"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	for path, want := range map[string]string{
+		"/docs/a.txt":         "/docs/a_3.txt",
+		"/docs/.profile":      "/docs/.profile_2",
+		"/docs/notes":         "/docs/notes_2",
+		"/docs/backup.tar.gz": "/docs/backup.tar_2.gz",
+	} {
+		got, err := fs.freeNumberedPath(context.Background(), path)
+		if err != nil || got != want {
+			t.Fatalf("freeNumberedPath(%v) = %v, %v, want %v", path, got, err, want)
+		}
+	}
+}
+
+func TestAFileTheStorageWontCheckDoesNotHoldBackOtherSaves(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	backend := fs.backend.(*fakeRemoteBackend)
+	backend.findFunc = func(params files_sdk.FileFindParams, _ ...files_sdk.RequestResponseOption) (files_sdk.File, error) {
+		switch params.Path {
+		case "/docs/drop.txt":
+			// Like a folder that only takes uploads.
+			return files_sdk.File{}, files_sdk.ResponseError{Type: "not-authorized/folder-read-permission-required"}
+		case "/docs/odd.txt":
+			return files_sdk.File{}, files_sdk.ResponseError{Type: "bad-request/invalid-path"}
+		}
+		return storage.find(params.Path)
+	}
+	storage.setDown(true)
+	for _, name := range []string{"/docs/odd.txt", "/docs/drop.txt", "/docs/ok.txt"} {
+		if errc := saveMountFile(t, fs, name, 0, "offline", true); errc != 0 {
+			t.Fatalf("saving %v offline: errno %d", name, errc)
+		}
+	}
+
+	storageAnswersAgain(fs, storage)
+	waitUntil(t, "the saves the storage answers for are uploaded", func() bool {
+		drop, _ := storedContent(storage, "/docs/drop.txt")
+		ok, _ := storedContent(storage, "/docs/ok.txt")
+		return drop == "offline" && ok == "offline"
+	})
+	if _, ok := storedContent(storage, "/docs/odd.txt"); ok {
+		t.Fatal("odd.txt was uploaded without its check")
+	}
+	if records := pendingRecords(t, fs); len(records) != 1 || records[0].Path != "/docs/odd.txt" {
+		t.Fatalf("records = %+v, want odd.txt still waiting", records)
+	}
+}
+
+func TestSavingAWaitingSaveAgainAfterTheStorageAnswersKeepsTheirVersion(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/a.txt", 5, " edited", false); errc != 0 {
+		t.Fatalf("saving a.txt offline: errno %d", errc)
+	}
+	storage.set("/docs/a.txt", "changed elsewhere")
+
+	// The file is open again when the storage answers, so the retry skips it,
+	// and the next save comes once the storage answers.
+	errc, fh := fs.Open("/docs/a.txt", fuse.O_RDWR)
+	if errc != 0 {
+		t.Fatalf("Open: errno %d", errc)
+	}
+	storageAnswersAgain(fs, storage)
+	if n := fs.Write("/docs/a.txt", []byte(" again"), 12, fh); n != 6 {
+		t.Fatalf("Write returned %d", n)
+	}
+	if errc := fs.Release("/docs/a.txt", fh); errc != 0 {
+		t.Fatalf("saving a.txt again: errno %d", errc)
+	}
+
+	waitUntil(t, "this computer's version is uploaded next to theirs", func() bool {
+		got, _ := storedContent(storage, "/docs/a_2.txt")
+		return got == "alpha edited again"
+	})
+	if got, _ := storedContent(storage, "/docs/a.txt"); got != "changed elsewhere" {
+		t.Fatalf("a.txt on the storage = %q, want their version kept", got)
+	}
+}
+
+func TestRenamingAWaitingSaveDuringItsCheckUploadsItUnderTheNewName(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/new.txt", 0, "mine", true); errc != 0 {
+		t.Fatalf("saving new.txt offline: errno %d", errc)
+	}
+	storage.set("/docs/new.txt", "theirs")
+	// The user renames the file while the retry checks its old name.
+	var renamed sync.Once
+	backend := fs.backend.(*fakeRemoteBackend)
+	backend.findFunc = func(params files_sdk.FileFindParams, _ ...files_sdk.RequestResponseOption) (files_sdk.File, error) {
+		if params.Path == "/docs/new.txt" {
+			renamed.Do(func() {
+				if errc := fs.Rename("/docs/new.txt", "/docs/renamed.txt"); errc != 0 {
+					t.Errorf("Rename: errno %d", errc)
+				}
+			})
+		}
+		return storage.find(params.Path)
+	}
+
+	storageAnswersAgain(fs, storage)
+	waitUntil(t, "the save is uploaded under its new name", func() bool {
+		fs.pending.kick()
+		got, _ := storedContent(storage, "/docs/renamed.txt")
+		return got == "mine"
+	})
+	if _, ok := storedContent(storage, "/docs/new_2.txt"); ok {
+		t.Fatal("the renamed save was also uploaded as new_2.txt")
+	}
+	if got, _ := storedContent(storage, "/docs/new.txt"); got != "theirs" {
+		t.Fatalf("new.txt on the storage = %q, want theirs kept", got)
+	}
+}
+
+func TestAKeptFileSplitByAConflictStillOpensWithoutTheStorage(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	if err := fs.KeepOffline("/docs", true); err != nil {
+		t.Fatal(err)
+	}
+	waitForStates(t, fs, map[string]OfflineState{"/docs/a.txt": OfflineKept})
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/a.txt", 5, " edited", false); errc != 0 {
+		t.Fatalf("saving a.txt offline: errno %d", errc)
+	}
+	// Someone else saves a.txt, and its download waits.
+	gate := newOfflineGate()
+	defer close(gate.open)
+	storage.with(func() {
+		storage.files["/docs/a.txt"] = []byte("changed elsewhere")
+		storage.mtimes["/docs/a.txt"] = time.Now()
+		storage.downloadGate["/docs/a.txt"] = gate
+	})
+
+	storageAnswersAgain(fs, storage)
+	waitUntil(t, "this computer's version is uploaded next to theirs", func() bool {
+		got, _ := storedContent(storage, "/docs/a_2.txt")
+		return got == "alpha edited"
+	})
+	storage.setDown(true)
+	if _, err := fs.listDirOrSaved("/docs"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readMountFile(t, fs, "/docs/a.txt"); got != "alpha" {
+		t.Fatalf("a.txt reads %q without the storage before their version is in, want the kept alpha", got)
+	}
+}
+
+func TestASaveWhoseUploadAnswerWasLostIsNotUploadedTwice(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	upload := fs.uploadWorkingCopy
+	// The upload reaches the storage, and its answer is lost.
+	fs.uploadWorkingCopy = func(_ context.Context, _ *fsNode, path string, reader uploadWorkingCopyReader, mtime time.Time, _ uint64) (uploadedFileMetadata, error) {
+		data, err := io.ReadAll(reader)
+		if err != nil {
+			return uploadedFileMetadata{}, err
+		}
+		storage.mu.Lock()
+		storage.upload(path, data, mtime)
+		storage.mu.Unlock()
+		return uploadedFileMetadata{}, errOfflineTestUnreachable
+	}
+	if errc := saveMountFile(t, fs, "/docs/new.txt", 0, "mine", true); errc != 0 {
+		t.Fatalf("saving new.txt: errno %d", errc)
+	}
+	if n := pendingRecordCount(t, fs); n != 1 {
+		t.Fatalf("%d records, want the save waiting", n)
+	}
+
+	fs.uploadWorkingCopy = upload
+	storageAnswersAgain(fs, storage)
+	waitUntil(t, "the save's record is removed", func() bool { return pendingRecordCount(t, fs) == 0 })
+	if _, ok := storedContent(storage, "/docs/new_2.txt"); ok {
+		t.Fatal("the save was uploaded again as new_2.txt")
+	}
+	if got, _ := storedContent(storage, "/docs/new.txt"); got != "mine" {
+		t.Fatalf("new.txt on the storage = %q", got)
+	}
+}
+
+func TestAVersionSavedElsewhereInTheSameSecondIsNotTakenForThisOne(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/new.txt", 0, "mine", true); errc != 0 {
+		t.Fatalf("saving new.txt offline: errno %d", errc)
+	}
+	records := pendingRecords(t, fs)
+	if len(records) != 1 {
+		t.Fatalf("records = %+v", records)
+	}
+	// Someone else saves a file of the same size half a second later.
+	storage.with(func() {
+		storage.files["/docs/new.txt"] = []byte("them")
+		storage.mtimes["/docs/new.txt"] = records[0].Mtime.Add(500 * time.Millisecond)
+	})
+
+	storageAnswersAgain(fs, storage)
+	waitUntil(t, "this computer's version is uploaded next to theirs", func() bool {
+		got, _ := storedContent(storage, "/docs/new_2.txt")
+		return got == "mine"
+	})
+	if got, _ := storedContent(storage, "/docs/new.txt"); got != "them" {
+		t.Fatalf("new.txt on the storage = %q, want theirs kept", got)
+	}
+}
+
+func TestWriteFileAtomicReplacesTheFile(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	path := filepath.Join(fs.pending.dir, "x.json")
+	for _, content := range []string{"one", "two"} {
+		if err := fs.pending.writeFileAtomic(path, []byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "two" {
+		t.Fatalf("x.json = %q, %v", data, err)
+	}
+	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
+		t.Fatalf("x.json.tmp is left: %v", err)
+	}
+}
+
+func TestCountUnsentFilesFailsWhenItCantReadTheSaves(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows lists a file in a folder's place as missing, so this can't be set up there")
+	}
+	cacheDir := privateTempDir(t)
+	uploads := filepath.Join(disk.OfflineDirFor(cacheDir), pendingUploadsDir)
+	if err := os.MkdirAll(filepath.Dir(uploads), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Something that can't be read as a folder.
+	if err := os.WriteFile(uploads, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := CountUnsentFiles(cacheDir); err == nil {
+		t.Fatalf("CountUnsentFiles = %d, want an error", n)
 	}
 }

@@ -2121,6 +2121,11 @@ func (fs *RemoteFs) flushWriteSession(path string, node *fsNode, fh uint64) (err
 	session.finalizing = true
 	session.uploading = true
 	mtime := session.mtime
+	// An earlier save of the file still waits for the storage, so this one
+	// waits with it, and the retry checks that the storage still has the
+	// version the file started from.
+	earlierSaveWaits := session.uploadDeferred
+	closed := len(session.handles) == 0
 	session.mu.Unlock()
 	fs.logWriteSessionMilestone(path, "flush_start_finalize", fh, session, "")
 	parent, cancelAnswer := context.Background(), context.CancelFunc(func() {})
@@ -2130,15 +2135,20 @@ func (fs *RemoteFs) flushWriteSession(path string, node *fsNode, fh uint64) (err
 		session.mu.Lock()
 		recorded := fs.pending.recorded(session.workingCopyPath)
 		session.mu.Unlock()
-		if recorded && fs.offline != nil && fs.offline.unreachable() {
-			// The storage didn't answer moments ago, so the save waits for it
-			// without trying.
+		// The storage didn't answer moments ago, so the save waits for it
+		// without trying.
+		unreachable := fs.offline != nil && fs.offline.unreachable()
+		if recorded && (unreachable || earlierSaveWaits) {
 			session.mu.Lock()
 			session.uploadGeneration = session.generation
 			session.mu.Unlock()
 			node.writeSessionDeferUpload(newFile)
-			fs.pending.retryLater()
-			fs.logWriteSessionMilestone(path, "flush_save_waiting_offline", fh, session, "")
+			if unreachable {
+				fs.pending.retryLater()
+			} else if closed {
+				fs.pending.kick()
+			}
+			fs.logWriteSessionMilestone(path, "flush_save_waiting_offline", fh, session, "unreachable=%t", unreachable)
 			return 0
 		}
 		// A save the storage doesn't start answering within offlineRemoteTimeout
@@ -2290,6 +2300,9 @@ func (fs *RemoteFs) finalizeUploadFromWorkingCopy(parent context.Context, path s
 	session.mu.Lock()
 	session.mtime = uploaded.modTime
 	session.mtimeExplicit = false
+	// The storage now has this version, which a later save or delete of the
+	// file starts from.
+	session.baselineSize, session.baselineMtime = uploaded.size, uploaded.modTime
 	session.mu.Unlock()
 	fs.log.Info("Upload completed from working copy: %v (%v)", remotePath, localPath)
 	transfer.Complete(sessionSnapshot.currentSize)

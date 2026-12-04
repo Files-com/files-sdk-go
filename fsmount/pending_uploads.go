@@ -8,13 +8,18 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	iofs "io/fs"
 	"os"
+	path_lib "path"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	files_sdk "github.com/Files-com/files-sdk-go/v3"
+	"github.com/Files-com/files-sdk-go/v3/fsmount/internal/cache/disk"
 	lim "github.com/Files-com/files-sdk-go/v3/fsmount/internal/limit"
 )
 
@@ -23,6 +28,10 @@ const (
 	// holds the working copies of files being saved, and a record next to the
 	// working copy of each save that hasn't reached the storage yet.
 	pendingUploadsDir = "uploads"
+	// recoveredDir holds saves that can't be uploaded because their record
+	// can't be read or doesn't match their working copy, as after a crash.
+	// They are kept rather than deleted.
+	recoveredDir = "recovered"
 	// pendingRecordSuffix names the record of a save after its working copy.
 	pendingRecordSuffix = ".json"
 	// pendingDeleteSuffix names the record of a delete waiting for the storage.
@@ -32,12 +41,14 @@ const (
 	pendingRetryMaxDelay   = 5 * time.Minute
 )
 
-// pendingRecord is what a save needs to be uploaded after a restart. New is
-// set for a file that isn't on the storage yet. BaseSize and BaseMtime are the
-// storage's version the save started from, when known, so a delete after a
-// restart still deletes only that version.
+// pendingRecord is what a save needs to be uploaded after a restart. Size is
+// the size of the working copy that was saved. New is set for a file that
+// isn't on the storage yet. BaseSize and BaseMtime are the storage's version
+// the save started from, when known, so a delete or an upload after a restart
+// still checks that the storage has that version.
 type pendingRecord struct {
 	Path      string    `json:"path"`
+	Size      int64     `json:"size"`
 	Mtime     time.Time `json:"mtime"`
 	New       bool      `json:"new,omitempty"`
 	BaseSize  int64     `json:"base_size,omitempty"`
@@ -119,7 +130,7 @@ func (p *pendingUploads) waitDelete(d pendingDelete) bool {
 	data, err := json.Marshal(d)
 	if err == nil {
 		p.recordMu.Lock()
-		err = writeFileAtomic(p.deleteRecordPath(d.Path), data)
+		err = p.writeFileAtomic(p.deleteRecordPath(d.Path), data)
 		p.recordMu.Unlock()
 	}
 	if err != nil {
@@ -202,7 +213,7 @@ func (p *pendingUploads) save(workingCopyPath string, record pendingRecord) bool
 	data, err := json.Marshal(record)
 	if err == nil {
 		p.recordMu.Lock()
-		err = writeFileAtomic(pendingRecordPath(workingCopyPath), data)
+		err = p.writeFileAtomic(pendingRecordPath(workingCopyPath), data)
 		p.recordMu.Unlock()
 	}
 	if err != nil {
@@ -212,13 +223,22 @@ func (p *pendingUploads) save(workingCopyPath string, record pendingRecord) bool
 	return true
 }
 
-// record records the save of session's file. The working copy of an earlier
-// save, kept while the file was edited again, is then no longer needed.
+// record records the save of session's file. The working copy is written to
+// the disk first, so a record always names a complete save, also after a
+// power loss. The working copy of an earlier save, kept while the file was
+// edited again, is then no longer needed.
 func (p *pendingUploads) record(session *writeSession, path string, mtime time.Time, newFile bool) {
 	session.mu.Lock()
-	workingCopyPath := session.workingCopyPath
-	record := pendingRecord{Path: path, Mtime: mtime, New: newFile, BaseSize: session.baselineSize, BaseMtime: session.baselineMtime}
+	workingCopyPath, workingCopy := session.workingCopyPath, session.workingCopy
+	record := pendingRecord{Path: path, Size: session.currentSize, Mtime: mtime, New: newFile, BaseSize: session.baselineSize, BaseMtime: session.baselineMtime}
 	session.mu.Unlock()
+	if workingCopy == nil {
+		return
+	}
+	if err := workingCopy.Sync(); err != nil {
+		p.fs.log.Error("Failed to write the save of %v to the disk, it won't be retried after a restart: %v", path, err)
+		return
+	}
 	if !p.save(workingCopyPath, record) {
 		return
 	}
@@ -297,6 +317,15 @@ func (p *pendingUploads) keepSavedCopy(session *writeSession) error {
 // uploaded, and reports whether the record has it. A save without a record
 // has nothing to update.
 func (p *pendingUploads) moved(recordedPath, path string, mtime time.Time) bool {
+	return p.rewrite(recordedPath, path, func(record *pendingRecord) {
+		record.Path, record.Mtime = path, mtime
+	})
+}
+
+// rewrite changes the record of the save from recordedPath, and reports
+// whether the record has the change. A save without a record has nothing to
+// change.
+func (p *pendingUploads) rewrite(recordedPath, path string, change func(*pendingRecord)) bool {
 	if recordedPath == "" {
 		return true
 	}
@@ -309,10 +338,10 @@ func (p *pendingUploads) moved(recordedPath, path string, mtime time.Time) bool 
 		err = json.Unmarshal(data, &record)
 	}
 	if err != nil {
-		p.fs.log.Error("Failed to read the save of %v to rename it: %v", path, err)
+		p.fs.log.Error("Failed to read the save of %v to change it: %v", path, err)
 		return false
 	}
-	record.Path, record.Mtime = path, mtime
+	change(&record)
 	return p.save(recordedPath, record)
 }
 
@@ -331,22 +360,90 @@ func (p *pendingUploads) forget(workingCopyPath string) {
 	}
 }
 
-func writeFileAtomic(path string, data []byte) error {
+// writeFileAtomic replaces the file at path with data. The data is on the
+// disk before the file takes the name, so a power loss leaves the old file or
+// the new one, never a file with missing data, and the new name is on the disk
+// before it returns. It fails only when the file isn't in place: a failure to
+// write the new name to the disk is logged, as the file is in place anyway.
+func (p *pendingUploads) writeFileAtomic(path string, data []byte) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := writeFileSynced(tmp, data); err != nil {
 		_ = os.Remove(tmp)
 		return err
+	}
+	syncErr, err := replaceDurably(tmp, path)
+	if err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if syncErr != nil {
+		p.fs.log.Error("Failed to write the new name of %v to the disk, a power loss now could lose it: %v", path, syncErr)
 	}
 	return nil
 }
 
+func writeFileSynced(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// CountUnsentFiles reports how many files saved on a mount using the disk
+// cache at diskCachePath haven't reached the storage, including those kept
+// after a restore couldn't upload them. Deleting the disk cache deletes them.
+// It fails when it can't read the folders that hold them, so the caller
+// doesn't take an unreadable cache for one without them.
+func CountUnsentFiles(diskCachePath string) (int, error) {
+	offlineDir := disk.OfflineDirFor(diskCachePath)
+	saves, err := countEntries(filepath.Join(offlineDir, pendingUploadsDir), func(name string) bool {
+		return strings.HasSuffix(name, pendingRecordSuffix)
+	})
+	if err != nil {
+		return 0, err
+	}
+	recovered, err := countEntries(filepath.Join(offlineDir, recoveredDir), func(name string) bool {
+		return !strings.HasSuffix(name, pendingRecordSuffix)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return saves + recovered, nil
+}
+
+// countEntries counts the entries of dir whose names match. A missing dir has
+// none.
+func countEntries(dir string, match func(name string) bool) (int, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, entry := range entries {
+		if match(entry.Name()) {
+			count++
+		}
+	}
+	return count, nil
+}
+
 // restore reattaches the saves the mount hadn't uploaded when it last stopped,
 // so their files show what was saved and are uploaded once the mount starts.
-// Working copies without a record were never saved and are removed. It runs
-// before the mount starts, while no file is being written.
+// Working copies without a record were never saved and are removed. A save
+// that can't be uploaded is moved to the recovered folder. It runs before the
+// mount starts, while no file is being written.
 func (p *pendingUploads) restore() {
 	entries, err := os.ReadDir(p.dir)
 	if err != nil {
@@ -404,9 +501,10 @@ func (p *pendingUploads) restoreDelete(recordPath string) {
 	p.fs.log.Info("Restored a delete waiting for the storage: %v", d.Path)
 }
 
-// restoreOne reattaches one save. It reports false only for a save that
-// can't be uploaded ever: its record is unreadable, or its working copy is
-// gone. Any other error keeps the save for the next mount.
+// restoreOne reattaches one save. It reports false for a save that can't be
+// uploaded ever: its working copy is gone, or its record can't be read or
+// doesn't match the working copy, and then the working copy is moved to the
+// recovered folder. Any other error keeps the save for the next mount.
 func (p *pendingUploads) restoreOne(recordPath, workingCopyPath string) bool {
 	data, err := os.ReadFile(recordPath)
 	if err != nil {
@@ -415,8 +513,8 @@ func (p *pendingUploads) restoreOne(recordPath, workingCopyPath string) bool {
 	}
 	var record pendingRecord
 	if err := json.Unmarshal(data, &record); err != nil || record.Path == "" {
-		p.fs.log.Error("Dropping an unreadable save waiting for upload: %v", recordPath)
-		return false
+		p.fs.log.Error("Keeping an unreadable save waiting for upload aside: %v", recordPath)
+		return !p.recover(recordPath, workingCopyPath)
 	}
 	session, err := restoreWriteSession(record.Path, workingCopyPath, record.Mtime, record.New)
 	if errors.Is(err, os.ErrNotExist) {
@@ -426,6 +524,13 @@ func (p *pendingUploads) restoreOne(recordPath, workingCopyPath string) bool {
 	if err != nil {
 		p.fs.log.Error("Failed to restore the save of %v, it is kept for the next mount: %v", record.Path, err)
 		return true
+	}
+	if session.currentSize != record.Size {
+		// The working copy changed after it was saved, by a write that wasn't
+		// saved, so it isn't what the app saved.
+		_ = session.workingCopy.Close()
+		p.fs.log.Error("Keeping the save of %v aside, its working copy has %d bytes instead of %d", record.Path, session.currentSize, record.Size)
+		return !p.recover(recordPath, workingCopyPath)
 	}
 	session.baselineSize, session.baselineMtime = record.BaseSize, record.BaseMtime
 	node := p.fs.vfs.getOrCreate(record.Path, nodeTypeFile)
@@ -449,6 +554,33 @@ func (p *pendingUploads) restoreOne(recordPath, workingCopyPath string) bool {
 	p.dropDelete(record.Path)
 	p.fs.log.Info("Restored a save waiting for upload: %v", record.Path)
 	return true
+}
+
+// recover moves a save that can't be uploaded to the recovered folder, so it
+// is kept instead of deleted, and reports whether it did. A save it couldn't
+// move stays where it is for the next mount.
+func (p *pendingUploads) recover(recordPath, workingCopyPath string) bool {
+	dir := filepath.Join(filepath.Dir(p.dir), recoveredDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		p.fs.log.Error("Failed to keep a save aside, it stays where it is: %v", err)
+		return false
+	}
+	name := filepath.Base(workingCopyPath)
+	for i := 2; fileExists(filepath.Join(dir, name)); i++ {
+		name = fmt.Sprintf("%v-%d", filepath.Base(workingCopyPath), i)
+	}
+	if err := os.Rename(workingCopyPath, filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		p.fs.log.Error("Failed to keep %v aside, it stays where it is: %v", workingCopyPath, err)
+		return false
+	}
+	// The record goes with it, for whoever looks at it.
+	_ = os.Rename(recordPath, filepath.Join(dir, name+pendingRecordSuffix))
+	return true
+}
+
+func fileExists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
 }
 
 // start uploads what was restored.
@@ -560,14 +692,31 @@ func (p *pendingUploads) retryRound() (failed bool, skipped bool) {
 			skipped = skipped || !busy
 			continue
 		}
-		if p.ctx.Err() != nil {
+		release := func() {
 			session.mu.Lock()
 			session.uploading = false
 			session.finalizing = false
 			session.retrying = false
 			session.cond.Broadcast()
 			session.mu.Unlock()
+		}
+		if p.ctx.Err() != nil {
+			release()
 			return false, skipped
+		}
+		copyPath, err := p.fs.keepBothIfChanged(p.ctx, node, session)
+		if err != nil {
+			release()
+			p.fs.log.Info("Couldn't check %v on the storage before uploading it, it is retried later: %v", p.fs.remotePath(path), err)
+			if uploadWaitsForStorage(err) || files_sdk.IsRateLimited(err) {
+				return true, skipped
+			}
+			// An answer about this file only, so the other saves go on.
+			skipped = true
+			continue
+		}
+		if copyPath != "" {
+			path = copyPath
 		}
 
 		p.fs.finalizeUploadFromWorkingCopy(p.ctx, path, node, session, ^uint64(0))
@@ -590,6 +739,127 @@ func (p *pendingUploads) retryRound() (failed bool, skipped bool) {
 		}
 	}
 	return false, skipped
+}
+
+// keepBothIfChanged checks, before a waiting save uploads, whether the storage
+// changed the file since the save started from it. Uploading would then
+// replace someone else's version, so the save moves to a free numbered name
+// next to it and uploads there, like the Files.com web app does with an upload
+// whose name is taken: "Report.docx" stays, and this computer's version
+// becomes "Report_2.docx". It returns the numbered path the save moved to, or
+// "" when the save uploads to its own path.
+func (fs *RemoteFs) keepBothIfChanged(ctx context.Context, node *fsNode, session *writeSession) (string, error) {
+	session.mu.Lock()
+	path := session.path
+	size, mtime := session.currentSize, session.mtime
+	baseSize, baseMtime := session.baselineSize, session.baselineMtime
+	session.mu.Unlock()
+	newFile := node.isUnmaterialized()
+
+	stored, err := fs.backend.find(files_sdk.FileFindParams{Path: fs.remotePath(path)}, files_sdk.WithContext(ctx))
+	if files_sdk.IsNotExist(err) {
+		return "", nil
+	}
+	if files_sdk.IsAuthorizationError(err) || errors.Is(err, iofs.ErrPermission) {
+		// The storage doesn't show this file, as in a folder that only takes
+		// uploads, so the save uploads like a save made online.
+		fs.log.Info("Can't check %v on the storage before uploading it: %v", fs.remotePath(path), err)
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !stored.IsDir() && stored.Size == size && stored.ModTime().Equal(mtime) {
+		// An earlier upload of this save reached the storage, but its answer
+		// didn't arrive. Only an exact match counts: another version with the
+		// same size and a time close to this save's must not be replaced.
+		return "", nil
+	}
+	if !stored.IsDir() && !newFile && !baseMtime.IsZero() && stored.Size == baseSize && stored.ModTime().Equal(baseMtime) {
+		return "", nil
+	}
+	copyPath, err := fs.freeNumberedPath(ctx, path)
+	if err != nil {
+		return "", err
+	}
+	if !fs.moveWaitingSave(node, session, path, copyPath, stored) {
+		return "", fmt.Errorf("the save of %v didn't move to %v, it was renamed meanwhile or its record couldn't change", path, copyPath)
+	}
+	fs.log.Info("%v changed on the storage while this computer's version waited, which uploads as %v", fs.remotePath(path), fs.remotePath(copyPath))
+	return copyPath, nil
+}
+
+// freeNumberedPath returns the first of path_2, path_3, and so on, keeping the
+// extension, that neither the storage nor this computer has, like the
+// Files.com server names an upload whose name is taken.
+func (fs *RemoteFs) freeNumberedPath(ctx context.Context, path string) (string, error) {
+	dir, name := path_lib.Split(path)
+	ext := path_lib.Ext(name)
+	if ext == name {
+		// A name like ".profile" has no extension.
+		ext = ""
+	}
+	base := strings.TrimSuffix(name, ext)
+	for i := 2; i < 1000; i++ {
+		candidate := fmt.Sprintf("%v%v_%d%v", dir, base, i, ext)
+		if _, ok := fs.vfs.fetch(candidate); ok {
+			continue
+		}
+		_, err := fs.backend.find(files_sdk.FileFindParams{Path: fs.remotePath(candidate)}, files_sdk.WithContext(ctx))
+		if files_sdk.IsNotExist(err) {
+			return candidate, nil
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("no free name for a copy of %v", path)
+}
+
+// moveWaitingSave moves the waiting save of the file at path to copyPath, as
+// a new file, and shows the storage's file at path again. It reports whether
+// the save's record has the new path. It moves nothing when the file was
+// renamed while the storage was checked, or copyPath was taken meanwhile.
+func (fs *RemoteFs) moveWaitingSave(node *fsNode, session *writeSession, path, copyPath string, stored files_sdk.File) bool {
+	unlockRangeMutation := fs.lockRangeMutation(path, copyPath)
+	node.writeMu.Lock()
+	session.mu.Lock()
+	current, _ := fs.vfs.fetch(path)
+	_, taken := fs.vfs.fetch(copyPath)
+	unchanged := session.path == path && current == node && node.writeSession == session && !taken
+	moved := unchanged && fs.pending.rewrite(session.recordedPath, copyPath, func(record *pendingRecord) {
+		record.Path = copyPath
+		record.New = true
+		record.BaseSize, record.BaseMtime = 0, time.Time{}
+	})
+	if moved {
+		// Not fs.rename: the lock and the offline keeping of path stay with
+		// the storage's file.
+		fs.vfs.rename(path, copyPath)
+		session.path = copyPath
+		session.uploadPathFixed = false
+		session.remoteCommitted = false
+		session.baselineSize, session.baselineMtime = 0, time.Time{}
+	}
+	session.mu.Unlock()
+	node.writeMu.Unlock()
+	if !moved {
+		unlockRangeMutation()
+		return false
+	}
+	node.clearDownloadURI()
+	node.markUnmaterialized()
+	node.setPendingVisible()
+	fs.cancelRangeDownloads(path, copyPath)
+	// A file kept offline keeps its last version until the storage's is
+	// downloaded, as createNode does when a listing finds a new version.
+	if !fs.cacheStore.IsKept(path) {
+		_ = fs.cacheStore.Delete(path)
+	}
+	_ = fs.cacheStore.Delete(copyPath)
+	unlockRangeMutation()
+	fs.createNode(path, stored)
+	return true
 }
 
 // close stops retrying as the mount stops. A retry under way is canceled and

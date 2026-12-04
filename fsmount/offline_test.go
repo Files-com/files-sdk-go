@@ -33,7 +33,10 @@ type offlineStorage struct {
 	mu    sync.Mutex
 	files map[string][]byte
 	down  bool
-	mtime time.Time
+	// mtime is every file's modification time, unless mtimes has the file's
+	// own, as a file changed or uploaded with a time of its own does.
+	mtime  time.Time
+	mtimes map[string]time.Time
 
 	// Per folder: an error instead of its listing, an error after its items, a
 	// pause before one of its items, and a gate its next listing waits at.
@@ -97,6 +100,7 @@ func newOfflineStorage(files map[string]string) *offlineStorage {
 	s := &offlineStorage{
 		files:     make(map[string][]byte),
 		mtime:     time.Now().Add(-time.Hour).Truncate(time.Second),
+		mtimes:    make(map[string]time.Time),
 		listErr:   make(map[string]error),
 		listBreak: make(map[string]error),
 		listPause: make(map[string]offlinePause),
@@ -111,10 +115,19 @@ func newOfflineStorage(files map[string]string) *offlineStorage {
 	return s
 }
 
+// set changes a file on the storage, as someone else saving it does.
 func (s *offlineStorage) set(path, content string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.files[path] = []byte(content)
+	s.mtimes[path] = time.Now()
+}
+
+// upload stores a file uploaded with mtime, which the storage keeps, as
+// Files.com does.
+func (s *offlineStorage) upload(path string, content []byte, mtime time.Time) {
+	s.files[path] = content
+	s.mtimes[path] = mtime
 }
 
 func (s *offlineStorage) setDown(down bool) {
@@ -132,6 +145,9 @@ func (s *offlineStorage) with(change func()) {
 
 func (s *offlineStorage) file(path string, content []byte) files_sdk.File {
 	mtime := s.mtime
+	if own, ok := s.mtimes[path]; ok {
+		mtime = own
+	}
 	return files_sdk.File{Path: path, DisplayName: path_lib.Base(path), Type: "file", Size: int64(len(content)), Mtime: &mtime}
 }
 
@@ -204,6 +220,7 @@ func (s *offlineStorage) remove(path string) error {
 	for name := range s.files {
 		if name == path || strings.HasPrefix(name, path+"/") {
 			delete(s.files, name)
+			delete(s.mtimes, name)
 		}
 	}
 	return nil
@@ -216,14 +233,22 @@ func (s *offlineStorage) move(from, to string) error {
 		return errOfflineTestUnreachable
 	}
 	moved := make(map[string][]byte)
+	movedMtimes := make(map[string]time.Time)
 	for name, content := range s.files {
 		if name == from || strings.HasPrefix(name, from+"/") {
 			moved[to+strings.TrimPrefix(name, from)] = content
+			if mtime, ok := s.mtimes[name]; ok {
+				movedMtimes[to+strings.TrimPrefix(name, from)] = mtime
+			}
 			delete(s.files, name)
+			delete(s.mtimes, name)
 		}
 	}
 	for name, content := range moved {
 		s.files[name] = content
+	}
+	for name, mtime := range movedMtimes {
+		s.mtimes[name] = mtime
 	}
 	return nil
 }
