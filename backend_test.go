@@ -2020,6 +2020,8 @@ func TestRegionMismatchRecognitionAndTrust(t *testing.T) {
 		"legacy without X-Files-Host":           {answer: regionTestAnswer(http.StatusForbidden, "text/plain", "You have connected to a URL that does not serve this site.", nil), hosts: []string{"us.files.com"}, unrecognized: true},
 		"another 403 naming a host":             {answer: regionTestAnswer(http.StatusForbidden, "application/json", `{"type":"not-authenticated/invalid-credentials","http-code":403,"error":"Invalid credentials"}`, http.Header{"X-Files-Host": []string{"eu.files.com"}}), hosts: []string{"us.files.com"}, unrecognized: true},
 		"an untrusted host":                     {answer: regionTestMismatch("eu.example.com"), hosts: []string{"us.files.com"}, reason: RegionMismatchUntrustedHost, origin: "https://eu.example.com"},
+		"a files.com host on another port":      {answer: regionTestMismatch("eu.files.com:8443"), hosts: []string{"us.files.com"}, reason: RegionMismatchUntrustedHost, origin: "https://eu.files.com:8443"},
+		"an untrusted address":                  {answer: regionTestMismatch("10.0.0.5"), hosts: []string{"us.files.com"}, reason: RegionMismatchUntrustedHost, origin: "https://10.0.0.5"},
 		"a custom host the caller trusts":       {answer: regionTestMismatch("eu.example.com"), modify: func(c *Config) { c.TrustRegionOrigin = trustCustom }, hosts: []string{"us.files.com", "eu.example.com"}},
 		"an address and port the caller trusts": {answer: regionTestMismatch("https://10.0.0.5:8443"), modify: func(c *Config) { c.TrustRegionOrigin = trustCustom }, hosts: []string{"us.files.com", "10.0.0.5:8443"}},
 		"an HTTP origin": {answer: regionTestMismatch("http://eu.files.com"), modify: func(c *Config) {
