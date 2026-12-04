@@ -303,6 +303,12 @@ config := files_sdk.Config{
 client := file.Client{Config: config}
 ```
 
+#### Additional Headers
+
+`Config.AdditionalHeaders` is a map of extra header names and values for integration metadata.
+Do not put API keys, passwords, or other credentials in it. Use `Config.APIKey` or
+`Config.SessionId` for Files.com authentication.
+
 #### Diagnostic Logging
 
 Set `Config.Debug` to `true`, or set the `FILES_SDK_DEBUG` environment variable
