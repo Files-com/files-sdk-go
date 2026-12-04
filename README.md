@@ -286,10 +286,9 @@ and HTTP behavior for that client.
 
 #### Base URL
 
-Set this to the full https:// URL of your Files.com subdomain (e.g. `https://MY-SUBDOMAIN.files.com`).
-This is not required in most cases, but one benefit of setting it is that it ensures that authentication failures will be logged to your site's API logs.  Without setting this, we won't know which site to associate the authentication failure with, and it won't be logged to your site's API logs.
-This is always required if your site is configured to disable global acceleration.
-This can also be set to use a mock server in development or CI.
+Setting a base URL is optional for most sites. Use your site's full HTTPS address, such as `https://MY-SUBDOMAIN.files.com`, to identify the site even when authentication fails. This allows those failures to appear in your site's API logs. Without a site-specific URL, Files.com cannot associate an authentication failure with your site or record it in those logs.
+
+You must set a site-specific base URL if your site has global acceleration disabled. You can also point the SDK at a mock server for development or CI.
 
 ```go title="Example setting"
 import (
@@ -334,15 +333,11 @@ To sort the returned data, pass in the ```SortBy``` method argument.
 Each resource supports a unique set of valid sort fields and can only be sorted by one field at a
 time.
 
-The argument value is a Go ```map[string]interface{}``` map that has a key of the resource field
-name to sort on and a value of either ```"asc"``` or ```"desc"``` to specify the sort order.
+Use a Go `map[string]interface{}` with the field name as its key and `"asc"` or `"desc"` as its value.
 
-#### Special note about the List Folder Endpoint
+#### Folder Listing Order
 
-For historical reasons, and to maintain compatibility
-with a variety of other cloud-based MFT and EFSS services, Folders will always be listed before Files
-when listing a Folder.  This applies regardless of the sorting parameters you provide.  These *will* be
-used, after the initial sort application of Folders before Files.
+Folder listings always place folders before files, regardless of the requested sort order. The sort parameters apply within each group. This preserves compatibility with the folder-first order used by other file-transfer and file-sharing services.
 
 ```go title="Sort Example"
 import (
@@ -391,8 +386,7 @@ single field.
 Each resource supports a unique set of valid filter fields, filter combinations, and combinations of
 filters and sort fields.
 
-The passed in argument is a Go ```map[string]interface{}``` map that has
-a key of the resource field name to filter on and a passed in value to use in the filter comparison.
+Use a Go `map[string]interface{}` with the field name as its key and the comparison value as its value.
 
 #### Filter Types
 
@@ -1518,12 +1512,10 @@ moved.
   `*files_sdk.RegionMismatch` as its error and can refuse the move by returning
   false or an error; `Backoff`, `PrepareRetry`, which sees the relocated URL,
   and your log hooks run as for any retry.
-- The SDK's default `Backoff` waits only as long as a valid `Retry-After`
-  header asks and otherwise retries at once. The 100, 200 and 400 ms default
-  delays for API retries in the SDK retry guidelines are not the default yet;
-  `Config.APIBackoff` applies them when you set it (see [API Retry
-  Waits](#api-retry-waits)). A custom `Backoff`, or `Config.APIBackoff` in its
-  place, is used as it is.
+- The default `Backoff` waits for a valid `Retry-After` header and otherwise retries immediately.
+  You can set `Config.APIBackoff` to use different delays for API requests, including the
+  100, 200 and 400 ms delays described in [API Retry Waits](#api-retry-waits).
+  A custom `Backoff`, or `Config.APIBackoff` in its place, is used as supplied.
 - A `CallRawAPI` request with a body and no `RetryableBody` is not moved, since
   its body cannot be sent again.
 - The move applies to that one call; the next starts at the configured endpoint
@@ -1563,14 +1555,9 @@ used as it is, as before.
 
 ## API Retry Waits
 
-The SDK retries a failed API request as many times as the retry client's
-`RetryMax` allows, three by default. Its default `Backoff` waits only as long
-as a valid `Retry-After` header asks and otherwise retries at once. That
-default is unchanged: the 100, 200 and 400 ms delays for API retries in the SDK
-retry guidelines are not yet the SDK's default, and nothing changes unless you
-opt in.
+The SDK retries an eligible API failure up to the retry client's `RetryMax`, which defaults to three retries. By default, `Backoff` waits for a valid `Retry-After` header and otherwise retries immediately. The SDK does not enable the 100, 200 and 400 ms API retry delays unless you opt in.
 
-To use them, set `Config.APIBackoff`, which the SDK never sets itself:
+To use those exponential delays, set `Config.APIBackoff` to `lib.DefaultAPIBackoff`:
 
 ```go
 config := files_sdk.Config{APIKey: apiKey}.Init()
