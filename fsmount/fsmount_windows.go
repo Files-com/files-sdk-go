@@ -91,6 +91,10 @@ func mountOpts(params MountParams) []string {
 	// instead of raw stat UID/GID values that may not map to a Windows SID.
 	opts = append(opts, "-o", "uid=-1")
 	opts = append(opts, "-o", "gid=-1")
+	// WinFSP gives every file this DACL instead of the one it derives from the mode.
+	if params.FileSecurity != "" {
+		opts = append(opts, "-o", "FileSecurity="+params.FileSecurity)
+	}
 	if params.VolumeName != "" && !params.DisableMountVolumePrefix {
 		opts = append(opts, "--VolumePrefix=\\"+params.uncServerName()+"\\"+params.VolumeName)
 	}

@@ -111,6 +111,11 @@ type MountParams struct {
 	// Defaults to false.
 	DisableMountVolumePrefix bool
 
+	// Optional. On Windows, the access control list of every file and folder, in SDDL format,
+	// such as "D:P(A;;FA;;;WD)" for full access to everyone. When empty, only the user who
+	// mounted the file system can open its files.
+	FileSecurity string
+
 	// Optional. Files.com path to mount as the root of the file system. Defaults to the site root.
 	Root string
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -32,6 +33,16 @@ func TestValidMountPoint(t *testing.T) {
 		if (err == nil) != test.valid {
 			t.Errorf("validateMountPoint(%q) = %v; want valid=%v", test.mountPoint, err, test.valid)
 		}
+	}
+}
+
+func TestMountOptionsSetTheFileSecurity(t *testing.T) {
+	opts := mountOpts(MountParams{FileSecurity: "D:P(A;;FA;;;WD)"})
+	if !slices.Contains(opts, "FileSecurity=D:P(A;;FA;;;WD)") {
+		t.Errorf("mountOpts = %v; want it to contain the FileSecurity option", opts)
+	}
+	if slices.ContainsFunc(mountOpts(MountParams{}), func(opt string) bool { return strings.HasPrefix(opt, "FileSecurity=") }) {
+		t.Error("mountOpts without FileSecurity sets the FileSecurity option")
 	}
 }
 
