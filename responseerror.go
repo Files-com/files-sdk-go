@@ -132,6 +132,7 @@ const (
 	ErrFilesAgentFailedAuthorization                                          ResponseErrorType = "not-authorized/files-agent-failed-authorization"
 	ErrFolderAdminOrBillingPermissionRequired                                 ResponseErrorType = "not-authorized/folder-admin-or-billing-permission-required"
 	ErrFolderAdminPermissionRequired                                          ResponseErrorType = "not-authorized/folder-admin-permission-required"
+	ErrForbidden                                                              ResponseErrorType = "not-authorized/forbidden"
 	ErrFullPermissionRequired                                                 ResponseErrorType = "not-authorized/full-permission-required"
 	ErrHistoryPermissionRequired                                              ResponseErrorType = "not-authorized/history-permission-required"
 	ErrInAppAiAssistantUnavailable                                            ResponseErrorType = "not-authorized/in-app-ai-assistant-unavailable"

@@ -878,6 +878,7 @@ if err != nil {
 | `not-authorized/files-agent-failed-authorization` | `ErrFilesAgentFailedAuthorization` | Files Agent Failed Authorization |
 | `not-authorized/folder-admin-or-billing-permission-required` | `ErrFolderAdminOrBillingPermissionRequired` | Folder Admin Or Billing Permission Required |
 | `not-authorized/folder-admin-permission-required` | `ErrFolderAdminPermissionRequired` | Folder Admin Permission Required |
+| `not-authorized/forbidden` | `ErrForbidden` | Forbidden |
 | `not-authorized/full-permission-required` | `ErrFullPermissionRequired` | Full Permission Required |
 | `not-authorized/history-permission-required` | `ErrHistoryPermissionRequired` | History Permission Required |
 | `not-authorized/in-app-ai-assistant-unavailable` | `ErrInAppAiAssistantUnavailable` | In App Ai Assistant Unavailable |
