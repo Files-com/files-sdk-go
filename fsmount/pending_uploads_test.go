@@ -1721,6 +1721,9 @@ func TestAFileTheStorageWontCheckDoesNotHoldBackOtherSaves(t *testing.T) {
 		ok, _ := storedContent(storage, "/docs/ok.txt")
 		return drop == "offline" && ok == "offline"
 	})
+	waitUntil(t, "the uploaded saves' records are removed", func() bool {
+		return pendingRecordCount(t, fs) <= 1
+	})
 	if _, ok := storedContent(storage, "/docs/odd.txt"); ok {
 		t.Fatal("odd.txt was uploaded without its check")
 	}
