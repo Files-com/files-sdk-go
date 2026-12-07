@@ -290,15 +290,21 @@ func callRaw(params *CallParams, api bool) (response *http.Response, err error) 
 		client = params.Client
 	}
 	// An API request's redirects are scoped to its operation, whatever headers it carries.
+	httpClient := client.HTTPClient
 	if api || hasAuthHeaders(request.Header) {
 		// Go copies custom headers to redirect targets, including other origins. Re-scope Files auth on each
 		// redirect, as Config.Do does.
 		client = params.Config.redirectSafeCopy(client)
+		httpClient = client.HTTPClient
+	} else {
+		// Other requests, such as uploads to signed storage URLs, are redirected as net/http redirects them, without
+		// the Referer.
+		httpClient = withoutRedirectReferer(httpClient)
 	}
 	// retryablehttp includes complete request URLs in its transport logs. This request's copy of the client keeps
 	// them to DEBUG entries without changing the shared client's logger.
 	client = &retryablehttp.Client{
-		HTTPClient:      client.HTTPClient,
+		HTTPClient:      httpClient,
 		Logger:          params.Config.retryLogFor(client.Logger, request),
 		RetryWaitMin:    client.RetryWaitMin,
 		RetryWaitMax:    client.RetryWaitMax,

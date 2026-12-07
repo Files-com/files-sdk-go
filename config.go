@@ -20,7 +20,7 @@ import (
 	"github.com/hashicorp/go-retryablehttp"
 )
 
-var VERSION = "3.3.398"
+var VERSION = "3.3.399"
 var defaultUserAgent = userAgentWithMetadata(fmt.Sprintf("%v %v", UserAgent, strings.TrimSpace(VERSION)), runtime.GOOS, runtime.Version())
 
 const (
@@ -146,7 +146,7 @@ func (c Config) Do(req *http.Request) (*http.Response, error) {
 		}
 		composeRegionClient(client, op)
 	}
-	response, err := (&http.Client{Transport: &retryableRoundTripper{client: client}}).Do(req)
+	response, err := outerClient(&retryableRoundTripper{client: client}).Do(req)
 	if c.InDebug() {
 		return response, err
 	}
@@ -157,6 +157,15 @@ func (c Config) Do(req *http.Request) (*http.Response, error) {
 		err = &url.Error{Op: urlErr.Op, URL: "[redacted]", Err: urlErr.Err}
 	}
 	return response, err
+}
+
+// outerClient returns the http.Client that Config.Do and replayableSender send through transport, their retry client.
+// The retry client's own HTTP client follows redirects, and its CheckRedirect sets the configured headers for each
+// one. A redirect that client did not follow, such as one its caller's CheckRedirect refused, is returned as it is.
+func outerClient(transport http.RoundTripper) *http.Client {
+	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
 }
 
 type retryableRoundTripper struct{ client *retryablehttp.Client }
@@ -483,7 +492,7 @@ func (s *replayableSender) Do(req *http.Request) (*http.Response, error) {
 		}
 		composeRegionClient(s.client, op)
 	}
-	response, err := (&http.Client{Transport: s}).Do(req)
+	response, err := outerClient(s).Do(req)
 	if s.config.InDebug() {
 		return response, err
 	}
@@ -709,6 +718,17 @@ func (c Config) SetHeadersForRequest(req *http.Request) {
 }
 
 func (c Config) setHeadersForURL(headers *http.Header, rawURL string) {
+	c.setHeadersAt(*headers, c.shouldSendAuthHeaders(rawURL))
+}
+
+// setHeadersAt sets the configured headers in headers. At the API origin, that is all of them. Elsewhere, it is only the
+// User-Agent and the Accept-Language, and the Files.com authentication and additional headers are removed.
+func (c Config) setHeadersAt(headers http.Header, atOrigin bool) {
+	if !atOrigin {
+		clearAuthHeaders(&headers)
+		c.setOtherHeaders(headers, false)
+		return
+	}
 	headers.Set("User-Agent", cmp.Or(c.UserAgent, defaultUserAgent))
 	if c.regionAuth == nil {
 		apiKey := c.GetAPIKey()
@@ -732,25 +752,35 @@ func (c Config) setHeadersForURL(headers *http.Header, rawURL string) {
 		headers.Set(key, value)
 	}
 	if c.regionAuth != nil {
-		c.regionAuth.apply(*headers)
-	}
-	if !c.shouldSendAuthHeaders(rawURL) {
-		clearAuthHeaders(headers)
+		c.regionAuth.apply(headers)
 	}
 }
 
-// setOtherHeaders sets the configured headers other than Files.com authentication in headers, as setHeadersForURL
-// does: the User-Agent, the Accept-Language and each additional header that is not one of the Files.com
-// authentication headers, which it leaves as they are.
-func (c Config) setOtherHeaders(headers http.Header) {
+// setOtherHeaders sets the configured headers other than Files.com authentication in headers, as setHeadersAt does:
+// the User-Agent, the Accept-Language and, at the API origin, each additional header that is not one of the Files.com
+// authentication headers, which it leaves as they are. Elsewhere, it removes the additional headers.
+func (c Config) setOtherHeaders(headers http.Header, atOrigin bool) {
+	if !atOrigin {
+		c.removeAdditionalHeaders(headers)
+	}
 	headers.Set("User-Agent", cmp.Or(c.UserAgent, defaultUserAgent))
 	if c.Language != "" {
 		headers.Set("Accept-Language", c.Language)
+	}
+	if !atOrigin {
+		return
 	}
 	for key, value := range c.AdditionalHeaders {
 		if regionAuthIndex(key) < 0 {
 			headers.Set(key, value)
 		}
+	}
+}
+
+// removeAdditionalHeaders removes each configured additional header from headers.
+func (c Config) removeAdditionalHeaders(headers http.Header) {
+	for key := range c.AdditionalHeaders {
+		headers.Del(key)
 	}
 }
 
@@ -763,41 +793,46 @@ func (c Config) redirectSafeClient() *retryablehttp.Client {
 	return c.redirectSafeCopy(retrySource)
 }
 
-// redirectSafeCopy returns a copy of retrySource, with the same settings and hooks, whose HTTP client re-applies the
-// URL-aware headers to each redirected request.
+// redirectSafeCopy returns a copy of retrySource, with the same settings and hooks, whose HTTP client sets the
+// configured headers again for where each redirect goes.
 func (c Config) redirectSafeCopy(retrySource *retryablehttp.Client) *retryablehttp.Client {
 	httpClient := http.Client{}
 	if retrySource.HTTPClient != nil {
 		httpClient = *retrySource.HTTPClient
 	}
 	originalCheckRedirect := httpClient.CheckRedirect
-	// Go copies custom headers during redirects, including cross-origin redirects.
-	// Re-apply URL-aware headers to each redirected request so Files auth is
-	// stripped if a same-origin download URL redirects to a storage provider.
+	// Go gives each redirect the first request's headers, Files.com authentication and additional headers included,
+	// wherever it goes, and a Referer with the previous URL and its query. A redirect gets the configured headers only
+	// at the API origin, and only while no earlier request of the chain was sent elsewhere.
 	httpClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.Header == nil {
+			req.Header = http.Header{}
+		}
+		req.Header.Del("Referer")
+		// A 307 or 308 would send the request body again, which can hold a password, to an origin the caller did not
+		// choose. The redirect response is returned instead. Go opened the body for the redirect and does not close it
+		// after ErrUseLastResponse.
+		if sendsBodyToAnotherOrigin(req, via) {
+			_ = req.Body.Close()
+			return http.ErrUseLastResponse
+		}
 		// An enrolled API request's redirect gets the configured headers other than Files.com authentication again
 		// where its sender set them before it was enrolled, and its operation's own Files.com authentication: what its
 		// attempt sent at its origin, never the configuration's or the environment's again, and none elsewhere.
 		region := regionOperationOf(req.Context())
 		if region == nil {
-			c.SetHeadersForRequest(req)
+			c.setHeadersAt(req.Header, c.shouldSendAuthHeaders(req.URL.String()) && !c.leftOrigin(via))
 		} else {
+			atOrigin := region.scopeRedirect(req)
 			if region.reappliesConfigHeaders() {
-				if req.Header == nil {
-					req.Header = http.Header{}
-				}
-				c.setOtherHeaders(req.Header)
+				c.setOtherHeaders(req.Header, atOrigin)
+			} else if !atOrigin {
+				// A raw request without Files.com authentication can still carry the additional headers, set with
+				// Config.SetHeaders. They do not leave the API origin either.
+				c.removeAdditionalHeaders(req.Header)
 			}
-			region.scopeRedirect(req)
 		}
-		var err error
-		if originalCheckRedirect != nil {
-			err = originalCheckRedirect(req, via)
-		} else if len(via) >= 10 {
-			// Keep net/http's default policy for a nil CheckRedirect: stop after 10 consecutive requests, with its
-			// error text, which retryablehttp's default retry policy does not retry.
-			err = errors.New("stopped after 10 redirects")
-		}
+		err := checkRedirectOrDefault(originalCheckRedirect, req, via)
 		if err == nil {
 			// The redirect is sent as the caller's CheckRedirect left it, without Files.com authentication if it
 			// now leads away from the operation's origin.
@@ -819,6 +854,53 @@ func (c Config) redirectSafeCopy(retrySource *retryablehttp.Client) *retryableht
 		ErrorHandler:    retrySource.ErrorHandler,
 		PrepareRetry:    retrySource.PrepareRetry,
 	}
+}
+
+// checkRedirectOrDefault runs check, a client's own CheckRedirect, or net/http's default policy when it is nil: stop
+// after 10 consecutive requests, with its error text, which retryablehttp's default retry policy does not retry.
+func checkRedirectOrDefault(check func(*http.Request, []*http.Request) error, req *http.Request, via []*http.Request) error {
+	if check != nil {
+		return check(req, via)
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return nil
+}
+
+// withoutRedirectReferer returns a copy of httpClient, or of a zero http.Client when it is nil, whose redirects do not
+// send the Referer Go adds: the previous URL with its query, which can be signed. Its own CheckRedirect still runs.
+func withoutRedirectReferer(httpClient *http.Client) *http.Client {
+	copied := http.Client{}
+	if httpClient != nil {
+		copied = *httpClient
+	}
+	checkRedirect := copied.CheckRedirect
+	copied.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		req.Header.Del("Referer")
+		return checkRedirectOrDefault(checkRedirect, req, via)
+	}
+	return &copied
+}
+
+// sendsBodyToAnotherOrigin reports whether req, a redirect of the requests in via, sends a request body again, as a 307
+// or 308 does, to another origin than the first request's.
+func sendsBodyToAnotherOrigin(req *http.Request, via []*http.Request) bool {
+	if req.Body == nil || req.Body == http.NoBody || len(via) == 0 {
+		return false
+	}
+	return regionOrigin(req.URL) != regionOrigin(via[0].URL)
+}
+
+// leftOrigin reports whether any of the requests in via, the earlier requests of a redirect chain, was sent elsewhere
+// than the API origin.
+func (c Config) leftOrigin(via []*http.Request) bool {
+	for _, previous := range via {
+		if !c.shouldSendAuthHeaders(previous.URL.String()) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c Config) shouldSendAuthHeaders(rawURL string) bool {

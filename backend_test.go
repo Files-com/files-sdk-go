@@ -1674,10 +1674,11 @@ func TestRegionMismatchOrdinaryRetriesKeepTheirDestinationBelowTheTransport(t *t
 	}
 }
 
-// A redirect of an API request gets the configured headers other than Files.com authentication again before the
-// caller's CheckRedirect, where its sender set them before it was enrolled: Call's always, a raw request's when it
-// carried Files.com authentication. The caller's own changes in CheckRedirect are sent, and the four Files.com
-// authentication headers stay the operation's own and do not leave its origin.
+// A redirect of an API request to another origin loses the configured additional headers before the caller's
+// CheckRedirect, and gets the configured User-Agent and Accept-Language again where its sender set them before it was
+// enrolled: Call's always, a raw request's when it carried Files.com authentication. The caller's own changes in
+// CheckRedirect are sent, and the four Files.com authentication headers stay the operation's own and do not leave its
+// origin.
 func TestRegionMismatchRedirectsKeepTheConfiguredHeadersOtherThanFilesAuthentication(t *testing.T) {
 	for _, sender := range []string{"standard", "raw with Files.com authentication", "raw without Files.com authentication"} {
 		t.Run(sender, func(t *testing.T) {
@@ -1725,24 +1726,20 @@ func TestRegionMismatchRedirectsKeepTheConfiguredHeadersOtherThanFilesAuthentica
 			require.NoError(t, err)
 			require.NoError(t, response.Body.Close())
 			require.Equal(t, []string{"us.files.com", "storage.example.com"}, sites.hosts())
-			wantAgent, wantCustom := "request-agent", "request"
+			wantAgent := "request-agent"
 			if authenticated {
 				assert.Equal(t, "region-key", sites.sent[0].key)
 				assert.Equal(t, "configured-session", sites.sent[0].session)
-				// The configured headers are set again before the caller's CheckRedirect, as they were before.
-				wantAgent, wantCustom = "configured-agent", "configured"
-				assert.Equal(t, "Bearer configured", atCallback.Get("Authorization"))
-				assert.Equal(t, "session=configured", atCallback.Get("Cookie"))
-				assert.Equal(t, "Bearer configured", atStorage.Get("Authorization"))
-				assert.Equal(t, "session=configured", atStorage.Get("Cookie"))
-			} else {
-				// A raw request without Files.com authentication is redirected as net/http redirects it, as before.
-				assert.Empty(t, atCallback.Get("Authorization"))
-				assert.Empty(t, atStorage.Get("Authorization"))
-				assert.Empty(t, atStorage.Get("Cookie"))
+				// The User-Agent is set again before the caller's CheckRedirect.
+				wantAgent = "configured-agent"
 			}
+			// net/http drops the first request's Authorization and Cookie on its own when the redirect leaves its host.
+			assert.Empty(t, atCallback.Get("Authorization"))
+			assert.Empty(t, atCallback.Get("Cookie"))
+			assert.Empty(t, atStorage.Get("Authorization"))
+			assert.Empty(t, atStorage.Get("Cookie"))
 			assert.Equal(t, wantAgent, atCallback.Get("User-Agent"))
-			assert.Equal(t, wantCustom, atCallback.Get("X-Custom"))
+			assert.Empty(t, atCallback.Get("X-Custom"), "the additional headers, which are for the API, are removed")
 			assert.Equal(t, "fr", atCallback.Get("Accept-Language"))
 			assert.Equal(t, wantAgent, atStorage.Get("User-Agent"))
 			assert.Equal(t, "callback", atStorage.Get("X-Custom"), "the caller's own change is sent")

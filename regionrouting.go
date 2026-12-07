@@ -621,18 +621,21 @@ func (op *regionOperation) restoreSend(req *http.Request) {
 }
 
 // scopeRedirect gives a redirect the operation's own authentication, in place of the configuration's and the
-// environment's: what its attempt sent at the operation's origin there, and none elsewhere.
-func (op *regionOperation) scopeRedirect(req *http.Request) {
+// environment's: what its attempt sent at the operation's origin, at that origin while the attempt has not been sent
+// elsewhere, and none otherwise, so a redirect back from another origin gets none. It reports whether the redirect got
+// it.
+func (op *regionOperation) scopeRedirect(req *http.Request) bool {
 	op.mu.Lock()
 	defer op.mu.Unlock()
 	if req.Header == nil {
 		req.Header = http.Header{}
 	}
-	if regionOrigin(req.URL) == op.origin {
+	if regionOrigin(req.URL) == op.origin && !op.crossed {
 		op.originAuth.apply(req.Header)
-	} else {
-		stripRegionAuth(req.Header)
+		return true
 	}
+	stripRegionAuth(req.Header)
+	return false
 }
 
 // guardRedirect runs once the caller's CheckRedirect has let a redirect go ahead: a redirect that now leads away from
