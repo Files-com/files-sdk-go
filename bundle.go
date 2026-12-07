@@ -115,7 +115,7 @@ type Bundle struct {
 	FormFieldSetId int64 `json:"form_field_set_id,omitempty" path:"form_field_set_id,omitempty" url:"form_field_set_id,omitempty"`
 	// If true, create a snapshot of this bundle's contents.
 	CreateSnapshot *bool `json:"create_snapshot,omitempty" path:"create_snapshot,omitempty" url:"create_snapshot,omitempty"`
-	// If true, finalize the snapshot of this bundle's contents. Note that `create_snapshot` must also be true.
+	// Has no effect. A Share Link's snapshot is always finalized when the link is created.
 	FinalizeSnapshot *bool `json:"finalize_snapshot,omitempty" path:"finalize_snapshot,omitempty" url:"finalize_snapshot,omitempty"`
 	// Preview watermark image applied to all bundle items.
 	WatermarkAttachmentFile io.Reader `json:"watermark_attachment_file,omitempty" path:"watermark_attachment_file,omitempty" url:"watermark_attachment_file,omitempty"`
@@ -202,7 +202,7 @@ type BundleCreateParams struct {
 	DontSeparateSubmissionsByFolder *bool `url:"dont_separate_submissions_by_folder,omitempty" json:"dont_separate_submissions_by_folder,omitempty" path:"dont_separate_submissions_by_folder"`
 	// Explicit Bundle expiration date/time. If not set, the site-wide expiration setting may apply.
 	ExpiresAt *time.Time `url:"expires_at,omitempty" json:"expires_at,omitempty" path:"expires_at"`
-	// If true, finalize the snapshot of this bundle's contents. Note that `create_snapshot` must also be true.
+	// Has no effect. A Share Link's snapshot is always finalized when the link is created.
 	FinalizeSnapshot *bool `url:"finalize_snapshot,omitempty" json:"finalize_snapshot,omitempty" path:"finalize_snapshot"`
 	// Visitor limit configured for this Share Link. Null uses the Site-wide cap, if set. The configured limit cannot exceed the Site-wide cap.
 	MaxUses int64 `url:"max_uses,omitempty" json:"max_uses,omitempty" path:"max_uses"`
@@ -292,7 +292,7 @@ type BundleUpdateParams struct {
 	DontSeparateSubmissionsByFolder *bool `url:"dont_separate_submissions_by_folder,omitempty" json:"dont_separate_submissions_by_folder,omitempty" path:"dont_separate_submissions_by_folder"`
 	// Explicit Bundle expiration date/time. If not set, the site-wide expiration setting may apply.
 	ExpiresAt *time.Time `url:"expires_at,omitempty" json:"expires_at,omitempty" path:"expires_at"`
-	// If true, finalize the snapshot of this bundle's contents. Note that `create_snapshot` must also be true.
+	// Has no effect. A Share Link's snapshot is always finalized when the link is created.
 	FinalizeSnapshot *bool `url:"finalize_snapshot,omitempty" json:"finalize_snapshot,omitempty" path:"finalize_snapshot"`
 	// ID of the associated inbox, if available.
 	InboxId int64 `url:"inbox_id,omitempty" json:"inbox_id,omitempty" path:"inbox_id"`

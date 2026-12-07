@@ -117,7 +117,7 @@ Parameters, `files_sdk.BundleCreateParams`:
 | `CreateSnapshot` | `*bool` | `create_snapshot` | no | If true, create a snapshot of this bundle's contents. |
 | `DontSeparateSubmissionsByFolder` | `*bool` | `dont_separate_submissions_by_folder` | no | Do not create subfolders for files uploaded to this share. Upload-only Share Links with non-recursive folder access require this to be true. If omitted on create, the API sets it to true for those links. Note: there are subtle security pitfalls with allowing anonymous uploads from multiple users to live in the same folder. We strongly discourage use of this option unless absolutely required. |
 | `ExpiresAt` | `*time.Time` | `expires_at` | no | Explicit Bundle expiration date/time. If not set, the site-wide expiration setting may apply. |
-| `FinalizeSnapshot` | `*bool` | `finalize_snapshot` | no | If true, finalize the snapshot of this bundle's contents. Note that `create_snapshot` must also be true. |
+| `FinalizeSnapshot` | `*bool` | `finalize_snapshot` | no | Has no effect. A Share Link's snapshot is always finalized when the link is created. |
 | `MaxUses` | `int64` | `max_uses` | no | Visitor limit configured for this Share Link. Null uses the Site-wide cap, if set. The configured limit cannot exceed the Site-wide cap. |
 | `GroupId` | `int64` | `group_id` | no | Owning group ID. If set, members of this group can view, edit, and share this Share Link. |
 | `InternalName` | `string` | `internal_name` | no | Internal name for identifying this Share Link. |
@@ -217,7 +217,7 @@ Parameters, `files_sdk.BundleUpdateParams`:
 | `Description` | `string` | `description` | no | Public description |
 | `DontSeparateSubmissionsByFolder` | `*bool` | `dont_separate_submissions_by_folder` | no | Do not create subfolders for files uploaded to this share. Upload-only Share Links with non-recursive folder access require this to be true. If omitted on create, the API sets it to true for those links. Note: there are subtle security pitfalls with allowing anonymous uploads from multiple users to live in the same folder. We strongly discourage use of this option unless absolutely required. |
 | `ExpiresAt` | `*time.Time` | `expires_at` | no | Explicit Bundle expiration date/time. If not set, the site-wide expiration setting may apply. |
-| `FinalizeSnapshot` | `*bool` | `finalize_snapshot` | no | If true, finalize the snapshot of this bundle's contents. Note that `create_snapshot` must also be true. |
+| `FinalizeSnapshot` | `*bool` | `finalize_snapshot` | no | Has no effect. A Share Link's snapshot is always finalized when the link is created. |
 | `InboxId` | `int64` | `inbox_id` | no | ID of the associated inbox, if available. |
 | `MaxUses` | `int64` | `max_uses` | no | Visitor limit configured for this Share Link. Null uses the Site-wide cap, if set. The configured limit cannot exceed the Site-wide cap. |
 | `GroupId` | `int64` | `group_id` | no | Owning group ID. If set, members of this group can view, edit, and share this Share Link. |
@@ -404,6 +404,6 @@ if err != nil {
 | `Password` | `string` | `password` | Password for this bundle. |
 | `FormFieldSetId` | `int64` | `form_field_set_id` | Id of Form Field Set to use with this bundle |
 | `CreateSnapshot` | `*bool` | `create_snapshot` | If true, create a snapshot of this bundle's contents. |
-| `FinalizeSnapshot` | `*bool` | `finalize_snapshot` | If true, finalize the snapshot of this bundle's contents. Note that `create_snapshot` must also be true. |
+| `FinalizeSnapshot` | `*bool` | `finalize_snapshot` | Has no effect. A Share Link's snapshot is always finalized when the link is created. |
 | `WatermarkAttachmentFile` | `io.Reader` | `watermark_attachment_file` | Preview watermark image applied to all bundle items. |
 | `WatermarkAttachmentDelete` | `*bool` | `watermark_attachment_delete` | If true, will delete the file stored in watermark_attachment |
