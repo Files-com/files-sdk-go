@@ -208,7 +208,7 @@ type User struct {
 	PasswordConfirmation string `json:"password_confirmation,omitempty" path:"password_confirmation,omitempty" url:"password_confirmation,omitempty"`
 	// Signifies that the user has read all the announcements in the UI.
 	AnnouncementsRead *bool `json:"announcements_read,omitempty" path:"announcements_read,omitempty" url:"announcements_read,omitempty"`
-	// If true when changing authentication_method from `password` to `sso`, remove all two-factor methods. Ignored in all other cases.
+	// If true when changing authentication_method from `password` to `sso`, remove all two-factor methods; ignored in all other cases. Whenever this is true and the user has a two-factor method whose setup is complete, the request requires re-authentication.
 	Clear2fa *bool `json:"clear_2fa,omitempty" path:"clear_2fa,omitempty" url:"clear_2fa,omitempty"`
 	// Required when assigning a Partner to an existing non-Partner user. If true, convert the user by assigning the partner_id provided.
 	ConvertToPartnerUser *bool `json:"convert_to_partner_user,omitempty" path:"convert_to_partner_user,omitempty" url:"convert_to_partner_user,omitempty"`
@@ -663,7 +663,7 @@ type UserUpdateParams struct {
 	Username string `url:"username,omitempty" json:"username,omitempty" path:"username"`
 	// Workspace ID. Only Site Administrators can change this field. Values supplied by Workspace Administrators, Group Administrators, or other non-Site Administrators using `/user` are ignored.
 	WorkspaceId int64 `url:"workspace_id,omitempty" json:"workspace_id,omitempty" path:"workspace_id"`
-	// If true when changing authentication_method from `password` to `sso`, remove all two-factor methods. Ignored in all other cases.
+	// If true when changing authentication_method from `password` to `sso`, remove all two-factor methods; ignored in all other cases. Whenever this is true and the user has a two-factor method whose setup is complete, the request requires re-authentication.
 	Clear2fa *bool `url:"clear_2fa,omitempty" json:"clear_2fa,omitempty" path:"clear_2fa"`
 	// Required when assigning a Partner to an existing non-Partner user. If true, convert the user by assigning the partner_id provided.
 	ConvertToPartnerUser *bool `url:"convert_to_partner_user,omitempty" json:"convert_to_partner_user,omitempty" path:"convert_to_partner_user"`

@@ -367,7 +367,7 @@ Parameters, `files_sdk.UserUpdateParams`:
 | `WorkspaceAdmin` | `*bool` | `workspace_admin` | no | Whether the user is an administrator of their own Custom Workspace. Does not reflect administration granted through Permissions. |
 | `Username` | `string` | `username` | no | User's username |
 | `WorkspaceId` | `int64` | `workspace_id` | no | Workspace ID. Only Site Administrators can change this field. Values supplied by Workspace Administrators, Group Administrators, or other non-Site Administrators using `/user` are ignored. |
-| `Clear2fa` | `*bool` | `clear_2fa` | no | If true when changing authentication_method from `password` to `sso`, remove all two-factor methods. Ignored in all other cases. |
+| `Clear2fa` | `*bool` | `clear_2fa` | no | If true when changing authentication_method from `password` to `sso`, remove all two-factor methods; ignored in all other cases. Whenever this is true and the user has a two-factor method whose setup is complete, the request requires re-authentication. |
 | `ConvertToPartnerUser` | `*bool` | `convert_to_partner_user` | no | Required when assigning a Partner to an existing non-Partner user. If true, convert the user by assigning the partner_id provided. |
 
 Example:
@@ -528,5 +528,5 @@ if err != nil {
 | `Password` | `string` | `password` | User password. |
 | `PasswordConfirmation` | `string` | `password_confirmation` | Optional, but if provided, we will ensure that it matches the value sent in `password`. |
 | `AnnouncementsRead` | `*bool` | `announcements_read` | Signifies that the user has read all the announcements in the UI. |
-| `Clear2fa` | `*bool` | `clear_2fa` | If true when changing authentication_method from `password` to `sso`, remove all two-factor methods. Ignored in all other cases. |
+| `Clear2fa` | `*bool` | `clear_2fa` | If true when changing authentication_method from `password` to `sso`, remove all two-factor methods; ignored in all other cases. Whenever this is true and the user has a two-factor method whose setup is complete, the request requires re-authentication. |
 | `ConvertToPartnerUser` | `*bool` | `convert_to_partner_user` | Required when assigning a Partner to an existing non-Partner user. If true, convert the user by assigning the partner_id provided. |
