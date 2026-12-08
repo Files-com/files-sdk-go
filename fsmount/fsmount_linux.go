@@ -34,6 +34,11 @@ func mountPoint(mountPoint string, _ bool) (string, error) {
 // which FUSE denies, and leave the mount in place.
 func mountOpts(params MountParams) []string {
 	opts := []string{"-o", "attr_timeout=1", "-o", "fsname=" + params.fileSystemName(), "-o", "auto_unmount"}
+	if params.AllowOther {
+		// Without default_permissions, the kernel leaves permission checks to the
+		// file system, so every user gets the mounting user's access.
+		opts = append(opts, "-o", "allow_other")
+	}
 	if params.DebugFuse {
 		opts = append(opts, "-o", "debug")
 	}

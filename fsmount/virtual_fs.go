@@ -139,6 +139,11 @@ func newVirtualfs(params MountParams, ll lib.LeveledLogger) *virtualfs {
 	if params.CacheTTL > 0 {
 		vfs.cacheTTL = params.CacheTTL
 	}
+	if params.AllowOther {
+		// Every user opens the files, so they belong to the user who mounted
+		// them rather than to the first user to look at them.
+		vfs.uid, vfs.gid = uint32(os.Getuid()), uint32(os.Getgid())
+	}
 	return vfs
 }
 

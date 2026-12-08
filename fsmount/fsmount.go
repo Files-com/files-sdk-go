@@ -116,6 +116,11 @@ type MountParams struct {
 	// mounted the file system can open its files.
 	FileSecurity string
 
+	// Optional. On Linux, lets every user of the computer open the files (the allow_other
+	// mount option), with the same access as the user who mounted the file system, who
+	// owns every file. Only root can use it, unless /etc/fuse.conf has user_allow_other.
+	AllowOther bool
+
 	// Optional. Files.com path to mount as the root of the file system. Defaults to the site root.
 	Root string
 

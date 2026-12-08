@@ -205,3 +205,16 @@ func isMountPoint(t *testing.T, path string) bool {
 	require.NoError(t, scanner.Err())
 	return false
 }
+
+func TestAllowOtherLetsOtherUsersIn(t *testing.T) {
+	require.Contains(t, strings.Join(mountOpts(MountParams{AllowOther: true}), " "), "-o allow_other")
+	require.NotContains(t, strings.Join(mountOpts(MountParams{}), " "), "allow_other")
+}
+
+func TestAllowOtherFilesBelongToTheMountingUser(t *testing.T) {
+	vfs := newVirtualfs(MountParams{AllowOther: true}, lib.NewLeveledLogger(lib.NullLogger{}))
+	require.Equal(t, uint32(os.Getuid()), vfs.uid)
+	require.Equal(t, uint32(os.Getgid()), vfs.gid)
+	// Without it, the first user to look at the files owns them.
+	require.Equal(t, ^uint32(0), newVirtualfs(MountParams{}, lib.NewLeveledLogger(lib.NullLogger{})).uid)
+}
