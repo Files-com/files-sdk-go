@@ -321,6 +321,27 @@ even when debug mode is enabled. A logger with levels controls which retry DEBUG
 entries it displays. For a logger that only implements `Printf`, debug mode
 controls whether retry DEBUG entries are emitted.
 
+#### Regional Relocation
+
+When a site must be reached through another host, Files.com answers with a lockout region mismatch that names that
+host. The SDK sends the same request again to the named host, as one of the retry client's `RetryMax`
+retries, when the host is `files.com` or one of its subdomains over HTTPS on the default port. This keeps the request's
+credentials and body within Files.com. The move applies to that one call.
+
+Set `Config.TrustRegionOrigin` to approve any other HTTPS origin, such as your site's custom domain. It receives the
+origin Files.com named and the origin the request was sent to, and approves the move by returning `true`. Set
+`Config.DisableRegionRelocation` to handle mismatches yourself. A mismatch that ends a call fails it with a
+`*files_sdk.RegionMismatchError`, whose `Host`, `Origin` and `Reason` describe it.
+
+```go title="Example setting"
+config := files_sdk.Config{
+    APIKey: "YOUR_API_KEY",
+    TrustRegionOrigin: func(origin, from string) bool {
+        return origin == "https://files.example.com"
+    },
+}.Init()
+```
+
 ## Sort and Filter
 
 Several of the Files.com API resources have list operations that return multiple instances of the
