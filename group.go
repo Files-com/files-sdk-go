@@ -14,11 +14,11 @@ type Group struct {
 	Name string `json:"name,omitempty" path:"name,omitempty" url:"name,omitempty"`
 	// A list of allowed IPs if applicable. Newline delimited.
 	AllowedIps string `json:"allowed_ips,omitempty" path:"allowed_ips,omitempty" url:"allowed_ips,omitempty"`
-	// Comma-delimited list of user IDs who are group administrators (separated by commas).
+	// Comma-delimited list of Group Admin user IDs. These users are also group members and are included in `user_ids`.
 	AdminIds string `json:"admin_ids,omitempty" path:"admin_ids,omitempty" url:"admin_ids,omitempty"`
 	// Notes about this group.
 	Notes string `json:"notes,omitempty" path:"notes,omitempty" url:"notes,omitempty"`
-	// Comma-delimited list of user IDs who belong to this group (separated by commas).
+	// Comma-delimited list of user IDs who belong to this group, including all Group Admins.
 	UserIds string `json:"user_ids,omitempty" path:"user_ids,omitempty" url:"user_ids,omitempty"`
 	// Comma-delimited list of usernames who belong to this group (separated by commas).
 	Usernames string `json:"usernames,omitempty" path:"usernames,omitempty" url:"usernames,omitempty"`
@@ -82,9 +82,9 @@ type GroupFindParams struct {
 type GroupCreateParams struct {
 	// Group notes.
 	Notes string `url:"notes,omitempty" json:"notes,omitempty" path:"notes"`
-	// A list of user ids. If sent as a string, should be comma-delimited.
+	// A list of group member user IDs. Users listed in `admin_ids` are also members, even if omitted from this list. If sent as a string, use a comma-delimited list.
 	UserIds string `url:"user_ids,omitempty" json:"user_ids,omitempty" path:"user_ids"`
-	// A list of group admin user ids. If sent as a string, should be comma-delimited.
+	// A list of Group Admin user IDs. Each listed user is also a group member and receives the group's access, even if omitted from `user_ids`. If sent as a string, use a comma-delimited list.
 	AdminIds string `url:"admin_ids,omitempty" json:"admin_ids,omitempty" path:"admin_ids"`
 	// AI Assistant Personality ID assigned to this Group, if any. Users in the Group inherit it unless a direct per-user or Partner assignment overrides it.
 	AiAssistantPersonalityId int64 `url:"ai_assistant_personality_id,omitempty" json:"ai_assistant_personality_id,omitempty" path:"ai_assistant_personality_id"`
@@ -116,9 +116,9 @@ type GroupUpdateParams struct {
 	Id int64 `url:"-,omitempty" json:"-,omitempty" path:"id"`
 	// Group notes.
 	Notes string `url:"notes,omitempty" json:"notes,omitempty" path:"notes"`
-	// A list of user ids. If sent as a string, should be comma-delimited.
+	// A list of group member user IDs. Users listed in `admin_ids` are also members, even if omitted from this list. If sent as a string, use a comma-delimited list.
 	UserIds string `url:"user_ids,omitempty" json:"user_ids,omitempty" path:"user_ids"`
-	// A list of group admin user ids. If sent as a string, should be comma-delimited.
+	// A list of Group Admin user IDs. Each listed user is also a group member and receives the group's access, even if omitted from `user_ids`. If sent as a string, use a comma-delimited list.
 	AdminIds string `url:"admin_ids,omitempty" json:"admin_ids,omitempty" path:"admin_ids"`
 	// AI Assistant Personality ID assigned to this Group, if any. Users in the Group inherit it unless a direct per-user or Partner assignment overrides it.
 	AiAssistantPersonalityId int64 `url:"ai_assistant_personality_id,omitempty" json:"ai_assistant_personality_id,omitempty" path:"ai_assistant_personality_id"`

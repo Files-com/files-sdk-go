@@ -105,8 +105,8 @@ Parameters, `files_sdk.GroupCreateParams`:
 | Field | Go type | API name | Required | Description |
 | --- | --- | --- | --- | --- |
 | `Notes` | `string` | `notes` | no | Group notes. |
-| `UserIds` | `string` | `user_ids` | no | A list of user ids. If sent as a string, should be comma-delimited. |
-| `AdminIds` | `string` | `admin_ids` | no | A list of group admin user ids. If sent as a string, should be comma-delimited. |
+| `UserIds` | `string` | `user_ids` | no | A list of group member user IDs. Users listed in `admin_ids` are also members, even if omitted from this list. If sent as a string, use a comma-delimited list. |
+| `AdminIds` | `string` | `admin_ids` | no | A list of Group Admin user IDs. Each listed user is also a group member and receives the group's access, even if omitted from `user_ids`. If sent as a string, use a comma-delimited list. |
 | `AiAssistantPersonalityId` | `int64` | `ai_assistant_personality_id` | no | AI Assistant Personality ID assigned to this Group, if any. Users in the Group inherit it unless a direct per-user or Partner assignment overrides it. |
 | `FtpPermission` | `*bool` | `ftp_permission` | no | If true, users in this group can use FTP to login. This will override a false value of `ftp_permission` on the user level. |
 | `SftpPermission` | `*bool` | `sftp_permission` | no | If true, users in this group can use SFTP to login. This will override a false value of `sftp_permission` on the user level. |
@@ -153,8 +153,8 @@ Parameters, `files_sdk.GroupUpdateParams`:
 | --- | --- | --- | --- | --- |
 | `Id` | `int64` | `id`, in the path | yes | Group ID. |
 | `Notes` | `string` | `notes` | no | Group notes. |
-| `UserIds` | `string` | `user_ids` | no | A list of user ids. If sent as a string, should be comma-delimited. |
-| `AdminIds` | `string` | `admin_ids` | no | A list of group admin user ids. If sent as a string, should be comma-delimited. |
+| `UserIds` | `string` | `user_ids` | no | A list of group member user IDs. Users listed in `admin_ids` are also members, even if omitted from this list. If sent as a string, use a comma-delimited list. |
+| `AdminIds` | `string` | `admin_ids` | no | A list of Group Admin user IDs. Each listed user is also a group member and receives the group's access, even if omitted from `user_ids`. If sent as a string, use a comma-delimited list. |
 | `AiAssistantPersonalityId` | `int64` | `ai_assistant_personality_id` | no | AI Assistant Personality ID assigned to this Group, if any. Users in the Group inherit it unless a direct per-user or Partner assignment overrides it. |
 | `FtpPermission` | `*bool` | `ftp_permission` | no | If true, users in this group can use FTP to login. This will override a false value of `ftp_permission` on the user level. |
 | `SftpPermission` | `*bool` | `sftp_permission` | no | If true, users in this group can use SFTP to login. This will override a false value of `sftp_permission` on the user level. |
@@ -228,9 +228,9 @@ if err != nil {
 | `Id` | `int64` | `id` | Group ID |
 | `Name` | `string` | `name` | Group name |
 | `AllowedIps` | `string` | `allowed_ips` | A list of allowed IPs if applicable. Newline delimited |
-| `AdminIds` | `string` | `admin_ids` | Comma-delimited list of user IDs who are group administrators (separated by commas) |
+| `AdminIds` | `string` | `admin_ids` | Comma-delimited list of Group Admin user IDs. These users are also group members and are included in `user_ids`. |
 | `Notes` | `string` | `notes` | Notes about this group |
-| `UserIds` | `string` | `user_ids` | Comma-delimited list of user IDs who belong to this group (separated by commas) |
+| `UserIds` | `string` | `user_ids` | Comma-delimited list of user IDs who belong to this group, including all Group Admins. |
 | `Usernames` | `string` | `usernames` | Comma-delimited list of usernames who belong to this group (separated by commas) |
 | `AiAssistantPersonalityId` | `int64` | `ai_assistant_personality_id` | AI Assistant Personality ID assigned to this Group, if any. Users in the Group inherit it unless a direct per-user or Partner assignment overrides it. |
 | `FtpPermission` | `*bool` | `ftp_permission` | If true, users in this group can use FTP to login. This will override a false value of `ftp_permission` on the user level. |
