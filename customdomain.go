@@ -21,6 +21,8 @@ type CustomDomain struct {
 	Domain string `json:"domain,omitempty" path:"domain,omitempty" url:"domain,omitempty"`
 	// Where this custom domain routes. Can be `site_alias`, `public_hosting`, `s3_endpoint`, `file_content`, or `unassigned` (not routing traffic). Each Site can have one File Content domain in its default workspace. It applies to the whole Site and uses the Site's existing dedicated HTTPS IPs. Set to `unassigned` automatically when a bound `public_hosting` folder behavior is deleted, and can be set manually via the API for any reason.
 	Destination string `json:"destination,omitempty" path:"destination,omitempty" url:"destination,omitempty"`
+	// Exact HTTP or HTTPS origins allowed to make cross-origin S3 requests on this custom domain. Requires destination s3_endpoint. Include nondefault ports when needed. Wildcards and null origins are not supported. An unset or empty list disables CORS.
+	S3CorsAllowedOrigins []string `json:"s3_cors_allowed_origins,omitempty" path:"s3_cors_allowed_origins,omitempty" url:"s3_cors_allowed_origins,omitempty"`
 	// Current DNS verification status.
 	DnsStatus string `json:"dns_status,omitempty" path:"dns_status,omitempty" url:"dns_status,omitempty"`
 	// Current SSL certificate ID.
@@ -89,6 +91,8 @@ type CustomDomainCreateParams struct {
 	WorkspaceId int64 `url:"workspace_id,omitempty" json:"workspace_id,omitempty" path:"workspace_id"`
 	// Where this custom domain routes. Can be `site_alias`, `public_hosting`, `s3_endpoint`, `file_content`, or `unassigned` (not routing traffic). Each Site can have one File Content domain in its default workspace. It applies to the whole Site and uses the Site's existing dedicated HTTPS IPs. Set to `unassigned` automatically when a bound `public_hosting` folder behavior is deleted, and can be set manually via the API for any reason. Values: site_alias, public_hosting, s3_endpoint, unassigned, file_content.
 	Destination CustomDomainDestinationEnum `url:"destination,omitempty" json:"destination,omitempty" path:"destination"`
+	// Exact HTTP or HTTPS origins allowed to make cross-origin S3 requests on this custom domain. Requires destination s3_endpoint. Include nondefault ports when needed. Wildcards and null origins are not supported. An unset or empty list disables CORS.
+	S3CorsAllowedOrigins []string `url:"s3_cors_allowed_origins,omitempty" json:"s3_cors_allowed_origins,omitempty" path:"s3_cors_allowed_origins"`
 	// Public Hosting behavior ID when this domain routes to a specific Public Hosting behavior. Preserved as historical context when `destination` becomes `unassigned`.
 	FolderBehaviorId int64 `url:"folder_behavior_id,omitempty" json:"folder_behavior_id,omitempty" path:"folder_behavior_id"`
 	// Current SSL certificate ID.
@@ -115,6 +119,8 @@ type CustomDomainUpdateParams struct {
 	WorkspaceId int64 `url:"workspace_id,omitempty" json:"workspace_id,omitempty" path:"workspace_id"`
 	// Where this custom domain routes. Can be `site_alias`, `public_hosting`, `s3_endpoint`, `file_content`, or `unassigned` (not routing traffic). Each Site can have one File Content domain in its default workspace. It applies to the whole Site and uses the Site's existing dedicated HTTPS IPs. Set to `unassigned` automatically when a bound `public_hosting` folder behavior is deleted, and can be set manually via the API for any reason. Values: site_alias, public_hosting, s3_endpoint, unassigned, file_content.
 	Destination CustomDomainDestinationEnum `url:"destination,omitempty" json:"destination,omitempty" path:"destination"`
+	// Exact HTTP or HTTPS origins allowed to make cross-origin S3 requests on this custom domain. Requires destination s3_endpoint. Include nondefault ports when needed. Wildcards and null origins are not supported. An unset or empty list disables CORS.
+	S3CorsAllowedOrigins []string `url:"s3_cors_allowed_origins,omitempty" json:"s3_cors_allowed_origins,omitempty" path:"s3_cors_allowed_origins"`
 	// Public Hosting behavior ID when this domain routes to a specific Public Hosting behavior. Preserved as historical context when `destination` becomes `unassigned`.
 	FolderBehaviorId int64 `url:"folder_behavior_id,omitempty" json:"folder_behavior_id,omitempty" path:"folder_behavior_id"`
 	// Current SSL certificate ID.

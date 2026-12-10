@@ -103,6 +103,7 @@ Parameters, `files_sdk.CustomDomainCreateParams`:
 | `AvailableToAllWorkspaces` | `*bool` | `available_to_all_workspaces` | no | Allow all workspaces to use this default-workspace Custom Domain. |
 | `WorkspaceId` | `int64` | `workspace_id` | no | Workspace ID (0 for the default workspace). |
 | `Destination` | `files_sdk.CustomDomainDestinationEnum` | `destination` | no | Where this custom domain routes. Can be `site_alias`, `public_hosting`, `s3_endpoint`, `file_content`, or `unassigned` (not routing traffic). Each Site can have one File Content domain in its default workspace. It applies to the whole Site and uses the Site's existing dedicated HTTPS IPs. Set to `unassigned` automatically when a bound `public_hosting` folder behavior is deleted, and can be set manually via the API for any reason. Values: `site_alias`, `public_hosting`, `s3_endpoint`, `unassigned`, `file_content`. |
+| `S3CorsAllowedOrigins` | `[]string` | `s3_cors_allowed_origins` | no | Exact HTTP or HTTPS origins allowed to make cross-origin S3 requests on this custom domain. Requires destination s3_endpoint. Include nondefault ports when needed. Wildcards and null origins are not supported. An unset or empty list disables CORS. |
 | `FolderBehaviorId` | `int64` | `folder_behavior_id` | no | Public Hosting behavior ID when this domain routes to a specific Public Hosting behavior. Preserved as historical context when `destination` becomes `unassigned`. |
 | `SslCertificateId` | `int64` | `ssl_certificate_id` | no | Current SSL certificate ID. |
 | `Domain` | `string` | `domain` | yes | Customer-owned domain name. |
@@ -174,6 +175,7 @@ Parameters, `files_sdk.CustomDomainUpdateParams`:
 | `AvailableToAllWorkspaces` | `*bool` | `available_to_all_workspaces` | no | Allow all workspaces to use this default-workspace Custom Domain. |
 | `WorkspaceId` | `int64` | `workspace_id` | no | Workspace ID (0 for the default workspace). |
 | `Destination` | `files_sdk.CustomDomainDestinationEnum` | `destination` | no | Where this custom domain routes. Can be `site_alias`, `public_hosting`, `s3_endpoint`, `file_content`, or `unassigned` (not routing traffic). Each Site can have one File Content domain in its default workspace. It applies to the whole Site and uses the Site's existing dedicated HTTPS IPs. Set to `unassigned` automatically when a bound `public_hosting` folder behavior is deleted, and can be set manually via the API for any reason. Values: `site_alias`, `public_hosting`, `s3_endpoint`, `unassigned`, `file_content`. |
+| `S3CorsAllowedOrigins` | `[]string` | `s3_cors_allowed_origins` | no | Exact HTTP or HTTPS origins allowed to make cross-origin S3 requests on this custom domain. Requires destination s3_endpoint. Include nondefault ports when needed. Wildcards and null origins are not supported. An unset or empty list disables CORS. |
 | `FolderBehaviorId` | `int64` | `folder_behavior_id` | no | Public Hosting behavior ID when this domain routes to a specific Public Hosting behavior. Preserved as historical context when `destination` becomes `unassigned`. |
 | `SslCertificateId` | `int64` | `ssl_certificate_id` | no | Current SSL certificate ID. |
 | `Domain` | `string` | `domain` | no | Customer-owned domain name. |
@@ -242,6 +244,7 @@ if err != nil {
 | `OutboundIpAddresses` | `[]string` | `outbound_ip_addresses` | Eligible public IP addresses for Remote Server outbound connections. Empty when this Custom Domain is not eligible for outbound selection. |
 | `Domain` | `string` | `domain` | Customer-owned domain name. |
 | `Destination` | `string` | `destination` | Where this custom domain routes. Can be `site_alias`, `public_hosting`, `s3_endpoint`, `file_content`, or `unassigned` (not routing traffic). Each Site can have one File Content domain in its default workspace. It applies to the whole Site and uses the Site's existing dedicated HTTPS IPs. Set to `unassigned` automatically when a bound `public_hosting` folder behavior is deleted, and can be set manually via the API for any reason. |
+| `S3CorsAllowedOrigins` | `[]string` | `s3_cors_allowed_origins` | Exact HTTP or HTTPS origins allowed to make cross-origin S3 requests on this custom domain. Requires destination s3_endpoint. Include nondefault ports when needed. Wildcards and null origins are not supported. An unset or empty list disables CORS. |
 | `DnsStatus` | `string` | `dns_status` | Current DNS verification status. |
 | `SslCertificateId` | `int64` | `ssl_certificate_id` | Current SSL certificate ID. |
 | `BrickManaged` | `*bool` | `brick_managed` | Is this domain's SSL certificate automatically managed and renewed by Files.com? |
