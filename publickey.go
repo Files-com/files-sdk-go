@@ -25,6 +25,10 @@ type PublicKey struct {
 	Fingerprint string `json:"fingerprint,omitempty" path:"fingerprint,omitempty" url:"fingerprint,omitempty"`
 	// Public key fingerprint (SHA256).
 	FingerprintSha256 string `json:"fingerprint_sha256,omitempty" path:"fingerprint_sha256,omitempty" url:"fingerprint_sha256,omitempty"`
+	// SSH public key type. Not available while a key is being generated or if the key cannot be parsed.
+	KeyType string `json:"key_type,omitempty" path:"key_type,omitempty" url:"key_type,omitempty"`
+	// SSH public key size in bits. Not available while a key is being generated or if the key cannot be parsed.
+	KeySize int64 `json:"key_size,omitempty" path:"key_size,omitempty" url:"key_size,omitempty"`
 	// Only returned when generating keys. Can be invalid, not_generated, generating, complete.
 	Status string `json:"status,omitempty" path:"status,omitempty" url:"status,omitempty"`
 	// Key's most recent login time via SFTP.

@@ -216,6 +216,8 @@ if err != nil {
 | `Expired` | `*bool` | `expired` | Is this public key expired? |
 | `Fingerprint` | `string` | `fingerprint` | Public key fingerprint (MD5) |
 | `FingerprintSha256` | `string` | `fingerprint_sha256` | Public key fingerprint (SHA256) |
+| `KeyType` | `string` | `key_type` | SSH public key type. Not available while a key is being generated or if the key cannot be parsed. |
+| `KeySize` | `int64` | `key_size` | SSH public key size in bits. Not available while a key is being generated or if the key cannot be parsed. |
 | `Status` | `string` | `status` | Only returned when generating keys. Can be invalid, not_generated, generating, complete |
 | `LastLoginAt` | `*time.Time` | `last_login_at` | Key's most recent login time via SFTP |
 | `GeneratedPrivateKey` | `string` | `generated_private_key` | Available for 60 minutes after key creation, only to the API key or login session that requested generation. |
