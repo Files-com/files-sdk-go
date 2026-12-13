@@ -342,7 +342,7 @@ type Site struct {
 	SmtpSsl string `json:"smtp_ssl,omitempty" path:"smtp_ssl,omitempty" url:"smtp_ssl,omitempty"`
 	// SMTP server username.
 	SmtpUsername string `json:"smtp_username,omitempty" path:"smtp_username,omitempty" url:"smtp_username,omitempty"`
-	// Session expiry in minutes.
+	// Session expiry in minutes, from 15 to 10080. Set to null to use the default.
 	SessionExpiryMinutes int64 `json:"session_expiry_minutes,omitempty" path:"session_expiry_minutes,omitempty" url:"session_expiry_minutes,omitempty"`
 	// Allow snapshot share links creation.
 	SnapshotSharingEnabled *bool `json:"snapshot_sharing_enabled,omitempty" path:"snapshot_sharing_enabled,omitempty" url:"snapshot_sharing_enabled,omitempty"`
@@ -520,7 +520,7 @@ type SiteUpdateParams struct {
 	UsernameDisplay string `url:"username_display,omitempty" json:"username_display,omitempty" path:"username_display"`
 	// Administrator access to user-owned Remote Servers in every Workspace: always_visible (default), never_visible, user_choice_default_visible, or user_choice_default_personal. Forced modes override owner preferences; choice modes use the preference or their default.
 	IntegrationCentricRemoteServerAdminAccess string `url:"integration_centric_remote_server_admin_access,omitempty" json:"integration_centric_remote_server_admin_access,omitempty" path:"integration_centric_remote_server_admin_access"`
-	// Session expiry in minutes.
+	// Session expiry in minutes, from 15 to 10080. Set to null to use the default.
 	SessionExpiryMinutes int64 `url:"session_expiry_minutes,omitempty" json:"session_expiry_minutes,omitempty" path:"session_expiry_minutes"`
 	// Allow legacy app pairing in all workspaces? Disabled for new sites; existing sites remain enabled until changed. Disabling blocks new pairing exchanges without revoking existing app credentials or affecting OAuth sign-in. Site administrators can re-enable it.
 	LegacyPairingEnabled *bool `url:"legacy_pairing_enabled,omitempty" json:"legacy_pairing_enabled,omitempty" path:"legacy_pairing_enabled"`

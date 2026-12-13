@@ -161,7 +161,7 @@ Parameters, `files_sdk.SiteUpdateParams`:
 | `FileActivityEventsEnabled` | `*bool` | `file_activity_events_enabled` | no | If true, file operations produce file_action.activity.v1 EventChannel events in all workspaces. Defaults to false; subscription filters and workspace access still control delivery. |
 | `UsernameDisplay` | `string` | `username_display` | no | How usernames are displayed in the web UI. Can be `username_only`, `full_name_only`, `full_name_username`, `full_name_company`, or `full_name_username_company`. |
 | `IntegrationCentricRemoteServerAdminAccess` | `string` | `integration_centric_remote_server_admin_access` | no | Administrator access to user-owned Remote Servers in every Workspace: always_visible (default), never_visible, user_choice_default_visible, or user_choice_default_personal. Forced modes override owner preferences; choice modes use the preference or their default. |
-| `SessionExpiryMinutes` | `int64` | `session_expiry_minutes` | no | Session expiry in minutes |
+| `SessionExpiryMinutes` | `int64` | `session_expiry_minutes` | no | Session expiry in minutes, from 15 to 10080. Set to null to use the default. |
 | `LegacyPairingEnabled` | `*bool` | `legacy_pairing_enabled` | no | Allow legacy app pairing in all workspaces? Disabled for new sites; existing sites remain enabled until changed. Disabling blocks new pairing exchanges without revoking existing app credentials or affecting OAuth sign-in. Site administrators can re-enable it. |
 | `SslRequired` | `*bool` | `ssl_required` | no | Is SSL required? Disabling this is insecure. |
 | `FtpTlsSessionReuseRequired` | `*bool` | `ftp_tls_session_reuse_required` | no | Require TLS-protected FTP data connections to reuse the control connection TLS session? Applies to all workspaces. |
@@ -492,7 +492,7 @@ fmt.Println(result)
 | `SmtpPort` | `int64` | `smtp_port` | SMTP server port |
 | `SmtpSsl` | `string` | `smtp_ssl` | Custom SMTP encryption mode: if_available (default) uses STARTTLS when offered and otherwise sends credentials and messages unencrypted. A certificate-verified STARTTLS connection automatically changes if_available to require unless smtp_ssl is managed by a parent policy. require requires STARTTLS before authentication; require_implicit uses TLS from connection start; never disables TLS. TLS verifies the server certificate against smtp_address. Encryption is never automatically downgraded. |
 | `SmtpUsername` | `string` | `smtp_username` | SMTP server username |
-| `SessionExpiryMinutes` | `int64` | `session_expiry_minutes` | Session expiry in minutes |
+| `SessionExpiryMinutes` | `int64` | `session_expiry_minutes` | Session expiry in minutes, from 15 to 10080. Set to null to use the default. |
 | `SnapshotSharingEnabled` | `*bool` | `snapshot_sharing_enabled` | Allow snapshot share links creation |
 | `FtpTlsSessionReuseRequired` | `*bool` | `ftp_tls_session_reuse_required` | Require TLS-protected FTP data connections to reuse the control connection TLS session? Applies to all workspaces. |
 | `SslRequired` | `*bool` | `ssl_required` | Is SSL required? Disabling this is insecure. |
