@@ -23,6 +23,10 @@ type GpgKey struct {
 	PartnerName string `json:"partner_name,omitempty" path:"partner_name,omitempty" url:"partner_name,omitempty"`
 	// User ID who owns this GPG Key, if applicable.
 	UserId int64 `json:"user_id,omitempty" path:"user_id,omitempty" url:"user_id,omitempty"`
+	// Key generation status. Only returned for generated keys.
+	Status string `json:"status,omitempty" path:"status,omitempty" url:"status,omitempty"`
+	// Key generation error message. Only returned for generated keys.
+	StatusMessage string `json:"status_message,omitempty" path:"status_message,omitempty" url:"status_message,omitempty"`
 	// MD5 hash of the GPG public key.
 	PublicKeyMd5 string `json:"public_key_md5,omitempty" path:"public_key_md5,omitempty" url:"public_key_md5,omitempty"`
 	// MD5 hash of the GPG private key.
@@ -47,6 +51,8 @@ type GpgKey struct {
 	GenerateFullName string `json:"generate_full_name,omitempty" path:"generate_full_name,omitempty" url:"generate_full_name,omitempty"`
 	// Email address of the key owner. Used for the generation of the key. Will be ignored if `generate_keypair` is false.
 	GenerateEmail string `json:"generate_email,omitempty" path:"generate_email,omitempty" url:"generate_email,omitempty"`
+	// Type of key pair to generate. `rsa` is an RSA-4096 key pair and is the default. `gnupg_hybrid` is a GnuPG post-quantum key pair with an ML-KEM hybrid encryption subkey. `rfc9980` is an RFC 9980 post-quantum key pair with an ML-KEM-768+X25519 encryption subkey. Used for the generation of the key. Will be ignored if `generate_keypair` is false.
+	GenerateKeyType string `json:"generate_key_type,omitempty" path:"generate_key_type,omitempty" url:"generate_key_type,omitempty"`
 }
 
 // Identifier returns the resource ID.
@@ -56,6 +62,24 @@ func (g GpgKey) Identifier() interface{} {
 
 // GpgKeyCollection is a list of GpgKey resources.
 type GpgKeyCollection []GpgKey
+
+// GpgKeyGenerateKeyTypeEnum is a string value for generate_key_type.
+// Enum lists the values documented by the API.
+type GpgKeyGenerateKeyTypeEnum string
+
+// String returns the API parameter value.
+func (u GpgKeyGenerateKeyTypeEnum) String() string {
+	return string(u)
+}
+
+// Enum returns the documented values keyed by their API strings.
+func (u GpgKeyGenerateKeyTypeEnum) Enum() map[string]GpgKeyGenerateKeyTypeEnum {
+	return map[string]GpgKeyGenerateKeyTypeEnum{
+		"rsa":          GpgKeyGenerateKeyTypeEnum("rsa"),
+		"gnupg_hybrid": GpgKeyGenerateKeyTypeEnum("gnupg_hybrid"),
+		"rfc9980":      GpgKeyGenerateKeyTypeEnum("rfc9980"),
+	}
+}
 
 // GpgKeyListParams contains the request parameters for GET /gpg_keys.
 type GpgKeyListParams struct {
@@ -107,6 +131,8 @@ type GpgKeyCreateParams struct {
 	GenerateFullName string `url:"generate_full_name,omitempty" json:"generate_full_name,omitempty" path:"generate_full_name"`
 	// Email address of the key owner. Used for the generation of the key. Will be ignored if `generate_keypair` is false.
 	GenerateEmail string `url:"generate_email,omitempty" json:"generate_email,omitempty" path:"generate_email"`
+	// Type of key pair to generate. `rsa` is an RSA-4096 key pair and is the default. `gnupg_hybrid` is a GnuPG post-quantum key pair with an ML-KEM hybrid encryption subkey. `rfc9980` is an RFC 9980 post-quantum key pair with an ML-KEM-768+X25519 encryption subkey. Used for the generation of the key. Will be ignored if `generate_keypair` is false. Values: rsa, gnupg_hybrid, rfc9980.
+	GenerateKeyType GpgKeyGenerateKeyTypeEnum `url:"generate_key_type,omitempty" json:"generate_key_type,omitempty" path:"generate_key_type"`
 }
 
 // GpgKeyUpdateParams contains the request parameters for PATCH /gpg_keys/{id}.

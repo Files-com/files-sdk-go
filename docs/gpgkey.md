@@ -116,6 +116,7 @@ Parameters, `files_sdk.GpgKeyCreateParams`:
 | `GenerateKeypair` | `*bool` | `generate_keypair` | no | If true, generate a new GPG key pair. Can not be used with `public_key`/`private_key` |
 | `GenerateFullName` | `string` | `generate_full_name` | no | Full name of the key owner. Used for the generation of the key. Will be ignored if `generate_keypair` is false. |
 | `GenerateEmail` | `string` | `generate_email` | no | Email address of the key owner. Used for the generation of the key. Will be ignored if `generate_keypair` is false. |
+| `GenerateKeyType` | `files_sdk.GpgKeyGenerateKeyTypeEnum` | `generate_key_type` | no | Type of key pair to generate. `rsa` is an RSA-4096 key pair and is the default. `gnupg_hybrid` is a GnuPG post-quantum key pair with an ML-KEM hybrid encryption subkey. `rfc9980` is an RFC 9980 post-quantum key pair with an ML-KEM-768+X25519 encryption subkey. Used for the generation of the key. Will be ignored if `generate_keypair` is false. Values: `rsa`, `gnupg_hybrid`, `rfc9980`. |
 
 Example:
 
@@ -221,6 +222,8 @@ if err != nil {
 | `PartnerId` | `int64` | `partner_id` | Partner ID who owns this GPG Key, if applicable. |
 | `PartnerName` | `string` | `partner_name` | Name of the Partner who owns this GPG Key, if applicable. |
 | `UserId` | `int64` | `user_id` | User ID who owns this GPG Key, if applicable. |
+| `Status` | `string` | `status` | Key generation status. Only returned for generated keys. |
+| `StatusMessage` | `string` | `status_message` | Key generation error message. Only returned for generated keys. |
 | `PublicKeyMd5` | `string` | `public_key_md5` | MD5 hash of the GPG public key |
 | `PrivateKeyMd5` | `string` | `private_key_md5` | MD5 hash of the GPG private key. |
 | `GeneratedPublicKey` | `string` | `generated_public_key` | GPG public key |
@@ -233,3 +236,4 @@ if err != nil {
 | `GenerateKeypair` | `*bool` | `generate_keypair` | If true, generate a new GPG key pair. Can not be used with `public_key`/`private_key` |
 | `GenerateFullName` | `string` | `generate_full_name` | Full name of the key owner. Used for the generation of the key. Will be ignored if `generate_keypair` is false. |
 | `GenerateEmail` | `string` | `generate_email` | Email address of the key owner. Used for the generation of the key. Will be ignored if `generate_keypair` is false. |
+| `GenerateKeyType` | `string` | `generate_key_type` | Type of key pair to generate. `rsa` is an RSA-4096 key pair and is the default. `gnupg_hybrid` is a GnuPG post-quantum key pair with an ML-KEM hybrid encryption subkey. `rfc9980` is an RFC 9980 post-quantum key pair with an ML-KEM-768+X25519 encryption subkey. Used for the generation of the key. Will be ignored if `generate_keypair` is false. |
