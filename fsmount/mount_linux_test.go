@@ -139,6 +139,53 @@ func TestLinuxMountedFileOperations(t *testing.T) {
 	}
 }
 
+func TestLinuxMountKeepsTemporaryNamesOnTheStorageWhenTheyAreThere(t *testing.T) {
+	if os.Getenv("FILESCOMFS_TEST_MOUNT") != "1" {
+		t.Skip("set FILESCOMFS_TEST_MOUNT=1 with /dev/fuse available")
+	}
+	backend := directoryMountBackend{root: t.TempDir()}
+	stored := func(name string) string { return filepath.Join(backend.root, name) }
+	require.NoError(t, os.WriteFile(stored("old.tmp"), []byte("stored"), 0600))
+	mount := t.TempDir()
+	host, err := Mount(MountParams{Config: &files_sdk.Config{Logger: lib.NullLogger{}}, ProviderBackend: backend, MountPoint: mount, TmpFsPath: privateTempDir(t), DiskCacheEnabled: true, DiskCachePath: privateTempDir(t)})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.True(t, host.Unmount()) })
+	onMount := func(name string) string { return filepath.Join(mount, name) }
+
+	// A file on the storage with a temporary name opens and deletes like any other.
+	data, err := os.ReadFile(onMount("old.tmp"))
+	require.NoError(t, err)
+	require.Equal(t, "stored", string(data))
+	require.NoError(t, os.Remove(onMount("old.tmp")))
+	require.NoFileExists(t, stored("old.tmp"))
+
+	// A new file with a temporary name stays on this computer.
+	require.NoError(t, os.WriteFile(onMount("scratch.tmp"), []byte("scratch"), 0600))
+	require.NoFileExists(t, stored("scratch.tmp"))
+
+	// Renaming a file to a temporary name keeps it on the storage.
+	require.NoError(t, os.WriteFile(onMount("notes.txt"), []byte("notes"), 0600))
+	require.Eventually(t, func() bool { _, err := os.Stat(stored("notes.txt")); return err == nil }, 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, os.Rename(onMount("notes.txt"), onMount("notes.txt~")))
+	require.FileExists(t, stored("notes.txt~"))
+	require.NoFileExists(t, stored("notes.txt"))
+	data, err = os.ReadFile(onMount("notes.txt~"))
+	require.NoError(t, err)
+	require.Equal(t, "notes", string(data))
+
+	// A document the default ignore list would skip is uploaded.
+	require.NoError(t, os.WriteFile(onMount("report~.final.docx"), []byte("report"), 0600))
+	require.Eventually(t, func() bool { _, err := os.Stat(stored("report~.final.docx")); return err == nil }, 5*time.Second, 10*time.Millisecond)
+
+	entries, err := os.ReadDir(mount)
+	require.NoError(t, err)
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	require.ElementsMatch(t, []string{"notes.txt~", "report~.final.docx"}, names)
+}
+
 // TestLinuxMountHelperProcess is the child process of
 // TestLinuxMountIsRemovedWhenProcessIsKilled. It mounts and waits to be killed.
 func TestLinuxMountHelperProcess(t *testing.T) {

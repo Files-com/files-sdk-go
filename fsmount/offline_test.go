@@ -12,7 +12,6 @@ import (
 	"io"
 	iofs "io/fs"
 	"net/http"
-	"os"
 	path_lib "path"
 	"slices"
 	"sort"
@@ -313,13 +312,6 @@ func (s *offlineStorage) backend() *fakeRemoteBackend {
 			}
 			_, err = files_sdk.BuildResponse(&http.Response{StatusCode: http.StatusOK, ContentLength: int64(len(content)), Body: io.NopCloser(bytes.NewReader(content))}, opts...)
 			return params.File, err
-		},
-		downloadToFileFunc: func(params files_sdk.FileDownloadParams, filePath string, _ ...files_sdk.RequestResponseOption) (files_sdk.File, error) {
-			content, err := s.content(params)
-			if err != nil {
-				return files_sdk.File{}, err
-			}
-			return files_sdk.File{Path: params.Path, Size: int64(len(content))}, os.WriteFile(filePath, content, 0o600)
 		},
 	}
 }

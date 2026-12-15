@@ -195,7 +195,6 @@ type fakeRemoteBackend struct {
 	uploadWithResumeFunc func(opts ...file.UploadOption) (file.UploadResumable, error)
 	moveFunc             func(params files_sdk.FileMoveParams, opts ...files_sdk.RequestResponseOption) (files_sdk.FileAction, error)
 	waitFunc             func(action files_sdk.FileAction, status func(files_sdk.FileMigration), opts ...files_sdk.RequestResponseOption) (files_sdk.FileMigration, error)
-	downloadToFileFunc   func(params files_sdk.FileDownloadParams, filePath string, opts ...files_sdk.RequestResponseOption) (files_sdk.File, error)
 	downloadFunc         func(params files_sdk.FileDownloadParams, opts ...files_sdk.RequestResponseOption) (files_sdk.File, error)
 	downloadRangeFunc    func(params files_sdk.FileDownloadParams, requested cache.ByteRange, opts ...files_sdk.RequestResponseOption) (remoteRangeResponse, error)
 	deleteFunc           func(params files_sdk.FileDeleteParams, opts ...files_sdk.RequestResponseOption) error
@@ -252,13 +251,6 @@ func (b *fakeRemoteBackend) upload(opts ...file.UploadOption) error {
 		return b.uploadFunc(opts...)
 	}
 	return nil
-}
-
-func (b *fakeRemoteBackend) downloadToFile(params files_sdk.FileDownloadParams, filePath string, opts ...files_sdk.RequestResponseOption) (files_sdk.File, error) {
-	if b.downloadToFileFunc != nil {
-		return b.downloadToFileFunc(params, filePath, opts...)
-	}
-	return files_sdk.File{}, nil
 }
 
 func (b *fakeRemoteBackend) download(params files_sdk.FileDownloadParams, opts ...files_sdk.RequestResponseOption) (files_sdk.File, error) {
@@ -1098,69 +1090,6 @@ func shortenTransferRowLinger(t *testing.T) {
 	previous := transferRowLinger
 	transferRowLinger = 20 * time.Millisecond
 	t.Cleanup(func() { transferRowLinger = previous })
-}
-
-func TestRemoteFsDownloadFilePublishesTransferEventsWithStatFallback(t *testing.T) {
-	fs, vfs, _ := newTestRemoteFs(t)
-	defer vfs.destroy()
-
-	publisher := &captureEventPublisher{}
-	fs.events = publisher
-
-	src := "/download-for-rename.bin"
-	payload := []byte("downloaded through cross-boundary rename")
-	dst := filepath.Join(t.TempDir(), "download-for-rename.bin")
-	eventLocalPath := filepath.Join(t.TempDir(), "mount", "download-for-rename.bin")
-	fs.backend = &fakeRemoteBackend{
-		downloadToFileFunc: func(params files_sdk.FileDownloadParams, filePath string, opts ...files_sdk.RequestResponseOption) (files_sdk.File, error) {
-			if params.Path != src {
-				t.Fatalf("download path = %q, want %q", params.Path, src)
-			}
-			if filePath != dst {
-				t.Fatalf("download destination = %q, want %q", filePath, dst)
-			}
-			if err := os.WriteFile(filePath, payload, 0o600); err != nil {
-				return files_sdk.File{}, err
-			}
-			return files_sdk.File{
-				Path: params.Path,
-				Type: "file",
-				Size: 0,
-			}, nil
-		},
-	}
-
-	if err := fs.downloadFile(src, dst, eventLocalPath); err != nil {
-		t.Fatalf("downloadFile returned error: %v", err)
-	}
-
-	transfers := publisher.transferEvents()
-	if len(transfers) != 2 {
-		t.Fatalf("transfer event count = %d, want 2", len(transfers))
-	}
-	assertStableTransferID(t, transfers)
-	if transfers[0].Status != events.TransferStatusQueued {
-		t.Fatalf("first status = %q, want queued", transfers[0].Status)
-	}
-	last := transfers[len(transfers)-1]
-	if last.Status != events.TransferStatusComplete {
-		t.Fatalf("last status = %q, want complete", last.Status)
-	}
-	if last.Direction != events.TransferDirectionDownload {
-		t.Fatalf("direction = %q, want download", last.Direction)
-	}
-	if last.LocalPath != eventLocalPath {
-		t.Fatalf("local path = %q, want %q", last.LocalPath, eventLocalPath)
-	}
-	if last.RemotePath != fs.remotePath(src) {
-		t.Fatalf("remote path = %q, want %q", last.RemotePath, fs.remotePath(src))
-	}
-	if last.Size != int64(len(payload)) || last.TransferredBytes != int64(len(payload)) {
-		t.Fatalf("last size/transferred = %d/%d, want %d", last.Size, last.TransferredBytes, len(payload))
-	}
-	if last.EndedAt.IsZero() {
-		t.Fatal("expected complete event to include EndedAt")
-	}
 }
 
 func TestRemoteFsPublicWriteReadGetattrUsesWorkingCopy(t *testing.T) {

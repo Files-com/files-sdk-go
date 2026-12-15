@@ -42,13 +42,21 @@ func TestAdditionalIgnorePatternsMatchTmpFiles(t *testing.T) {
 		// non-tmp extensions SHOULD be stored remotely
 		{path: "/Illustrator/A9Rdwrczv_1b81nor_aj0.txt", storedRemotely: true},
 		{path: "/Illustrator/A9Rdwrczv_1b81nor_aj0.psd", storedRemotely: true},
+
+		// documents and shortcuts the default ignore list would skip are stored remotely
+		{path: "/docs/report~.final.docx", storedRemotely: true},
+		{path: "/docs/setup.lnk", storedRemotely: true},
+
+		// unfinished downloads stay local
+		{path: "/Downloads/movie.mkv.part", storedRemotely: false},
+		{path: "/Downloads/movie.mkv.crdownload", storedRemotely: false},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.path, func(t *testing.T) {
-			got := fs.isStoredRemotely(tc.path)
+			got := !fs.isIgnoreFile(tc.path)
 			if got != tc.storedRemotely {
-				t.Errorf("expected isStoredRemotely(%q) to be %v, got %v", tc.path, tc.storedRemotely, got)
+				t.Errorf("expected new files at %q stored remotely to be %v, got %v", tc.path, tc.storedRemotely, got)
 			}
 		})
 	}

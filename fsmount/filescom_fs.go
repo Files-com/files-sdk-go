@@ -5,7 +5,6 @@ package fsmount
 import (
 	"errors"
 	"fmt"
-	"os"
 	"sync"
 	"time"
 
@@ -219,10 +218,17 @@ func (fs *Filescomfs) Rename(oldpath string, newpath string) (errc int) {
 		return errc
 	}
 
-	// for renames that stay within the same storage (local to local, remote to remote)
-	// delegate to the appropriate file system's Rename method
-	if fs.isStoredRemotely(oldpath) && fs.isStoredRemotely(newpath) {
+	// A file on the storage is renamed there, also when new files with its new
+	// name stay on this computer: moved to this computer, it would be lost when
+	// the drive unmounts. While the storage can't be reached, such a rename
+	// moves the file to this computer instead. Office saves made offline need
+	// that: they rename the document they replace to a temporary name.
+	if fs.isStoredRemotely(oldpath) && (fs.isStoredRemotely(newpath) || fs.remote.storageReachable(oldpath)) {
 		errc = fs.remote.Rename(oldpath, newpath)
+		if errc == 0 && fs.local.exists(newpath) {
+			// The renamed file replaces the one this computer had under its new name.
+			fs.local.Unlink(newpath)
+		}
 		fs.log.Trace("Filescomfs: Rename: renaming file remotely: oldpath=%v, newpath=%v, errc=%v", oldpath, newpath, errc)
 		return errc
 	}
@@ -232,8 +238,8 @@ func (fs *Filescomfs) Rename(oldpath string, newpath string) (errc int) {
 		return errc
 	}
 
-	// for renames that cross storage boundaries (local to remote, remote to local)
-	// perform the necessary upload/download and then delete the source file
+	// for renames that cross storage boundaries (local to remote, remote to local
+	// while the storage can't be reached) copy the file and then delete the source
 	if fs.isStoredLocally(oldpath) && fs.isStoredRemotely(newpath) {
 		fs.log.Trace("Filescomfs: Rename: renaming file from local to remote: oldpath=%v, newpath=%v", oldpath, newpath)
 		// oldpath = /var/folders/xx/xx/T/filescomfs-xxxxxx/filename.txt
@@ -286,35 +292,17 @@ func (fs *Filescomfs) Rename(oldpath string, newpath string) (errc int) {
 		}
 
 		// a best effort has been made to ensure that any active upload has finalized
-		// before proceeding with the download
+		// before proceeding with the copy
 		fqNew := fs.local.fqPath(newpath)
-		err := fs.remote.downloadForRename(oldpath, fqNew, fs.remote.localPath(newpath))
-		if err != nil {
-			// if the file is not found on the remote, create an empty file locally to satisfy the rename
-			if files_sdk.IsNotExist(err) {
-				fs.log.Debug("Filescomfs: Rename: file not found on remote when downloading during rename: oldpath=%v, newpath=%v, err=%v", oldpath, newpath, err)
-				errc = 0 // treat as success because the source would have been deleted by the rename anyway
-				// create an empty file to satisfy the rename, and close it so
-				// Windows can delete it later
-				f, err := os.Create(fqNew)
-				if err == nil {
-					err = f.Close()
-				}
-				if err != nil {
-					errc = -fuse.EIO
-					fs.log.Error("Filescomfs: Rename: error creating empty file after source not found on remote during rename: oldpath=%v, newpath=%v, err=%v, errc=%v", oldpath, newpath, err, errc)
-					return errc
-				}
-				return errc
-			}
+		if err := fs.remote.copyForRename(oldpath, fqNew); err != nil {
 			errc = -fuse.EIO
-			fs.log.Error("Filescomfs: Rename: error downloading file from remote to local: oldpath=%v, newpath=%v, err=%v, errc=%v", oldpath, newpath, err, errc)
+			fs.log.Error("Filescomfs: Rename: error copying file from remote to local: oldpath=%v, newpath=%v, err=%v, errc=%v", oldpath, newpath, err, errc)
 			return errc
 		}
 		// rename removes the node from the vfs, so calling Unlink will return ENOENT
 		// so issue the delete directly
 		errc = fs.remote.deleteMovedOut(oldpath, fs.vfs.rename(oldpath, newpath))
-		fs.log.Trace("Filescomfs: Rename: finished unlink after download: oldpath=%v, newpath=%v, errc=%v", oldpath, newpath, errc)
+		fs.log.Trace("Filescomfs: Rename: finished delete after copy: oldpath=%v, newpath=%v, errc=%v", oldpath, newpath, errc)
 		return errc
 	}
 	errc = -fuse.ENOENT
@@ -554,13 +542,29 @@ func (fs *Filescomfs) isStoredRemotely(path string) bool {
 	switch {
 	case path == "/":
 		return true
-	case fs.isIgnoreFile(path):
-		return false
-	case fs.isLockFile(path):
-		return false
+	case fs.isIgnoreFile(path), fs.isLockFile(path):
+		return fs.isOnStorage(path)
 	default:
 		return true
 	}
+}
+
+// isOnStorage reports whether the storage has path, a name whose new files
+// stay on this computer: a storage listing showed it, or a rename put it there.
+// A name this computer doesn't have is looked up in its folder's listing, so a
+// file opened by its path is found before its folder is listed.
+func (fs *Filescomfs) isOnStorage(path string) bool {
+	if _, ok := fs.vfs.fetch(path); ok {
+		return true
+	}
+	if fs.local.exists(path) {
+		return false
+	}
+	if fs.remote.loadParent(path) != 0 {
+		return false
+	}
+	_, ok := fs.vfs.fetch(path)
+	return ok
 }
 
 func (fs *Filescomfs) isStoredLocally(path string) bool {

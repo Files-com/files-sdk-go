@@ -771,33 +771,29 @@ func (fs *RemoteFs) deleteMovedOut(path string, node *fsNode) int {
 	return fs.deleteOrWaitFor(waiting)
 }
 
-// downloadForRename copies a file to local storage for a rename that takes it
-// off the storage. A file made here and never written isn't on the storage,
-// so its copy is an empty file. A waiting save is newer than the storage's
-// version, so the copy comes from it. While the storage can't be reached, the
-// copy comes from the cache.
-func (fs *RemoteFs) downloadForRename(src, dst, eventLocalPath string) error {
+// storageReachable reports whether the storage answers about path. A mount
+// that can't work offline takes it to answer.
+func (fs *RemoteFs) storageReachable(path string) bool {
+	return fs.offline == nil || (!fs.offline.unreachable() && fs.storageAnswers(path))
+}
+
+// copyForRename copies a file to local storage for a rename that takes it off
+// the storage while the storage can't be reached. A file made here and never
+// written isn't on the storage, so its copy is an empty file. Any other copy
+// is this computer's version: its waiting save, or its copy in the cache.
+func (fs *RemoteFs) copyForRename(src, dst string) error {
 	node, ok := fs.vfs.fetch(src)
-	if ok && node.isUnmaterialized() && !node.hasActiveWriteSession() {
+	if !ok {
+		return errStorageUnreachable
+	}
+	if node.isUnmaterialized() && !node.hasActiveWriteSession() {
 		f, err := os.Create(dst)
 		if err != nil {
 			return err
 		}
 		return f.Close()
 	}
-	if fs.pending == nil {
-		return fs.downloadFile(src, dst, eventLocalPath)
-	}
-	if ok && node.hasDeferredUpload() {
-		return fs.copyLocalVersion(node, src, dst)
-	}
-	if fs.offline != nil && (fs.offline.unreachable() || !fs.storageAnswers(src)) {
-		if !ok {
-			return errStorageUnreachable
-		}
-		return fs.copyLocalVersion(node, src, dst)
-	}
-	return fs.downloadFile(src, dst, eventLocalPath)
+	return fs.copyLocalVersion(node, src, dst)
 }
 
 // storageAnswers asks the storage about path, giving up when it doesn't answer
@@ -2826,33 +2822,6 @@ func (fs *RemoteFs) uploadFileContext(parent context.Context, src, dst string) e
 	return nil
 }
 
-// this is a convenience method for downloading a file from the remote API to the local file system
-// for use by the Rename operation when moving a file from the RemoteFs to the LocalFs.
-func (fs *RemoteFs) downloadFile(src, dst string, eventLocalPath string) error {
-	fs.log.Debug("RemoteFs: Downloading file: %v to %v", src, dst)
-	transfer := fs.newTransferReporterForPaths(events.TransferDirectionDownload, eventLocalPath, fs.remotePath(src), 0)
-	transfer.Queued()
-	var downloaded files_sdk.File
-	err := fs.ops.WithLimit(context.Background(), lim.FuseOpDownload, func(ctx context.Context) error {
-		var err error
-		downloaded, err = fs.backend.downloadToFile(files_sdk.FileDownloadParams{Path: src}, dst)
-		return err
-	})
-	if err != nil {
-		transfer.Error(err, transferredBytesUnchanged)
-		return err
-	}
-
-	size := downloaded.Size
-	if size == 0 {
-		if info, statErr := os.Stat(dst); statErr == nil {
-			size = info.Size()
-		}
-	}
-	transfer.Complete(size)
-	return nil
-}
-
 func (fs *RemoteFs) commitCacheEntryFromPartial(srcPath string, dstPath string, meta cache.EntryMetadata, deleteSource bool) error {
 	_ = fs.cacheStore.Delete(dstPath)
 	fs.cacheStore.Pin(dstPath)
@@ -2925,7 +2894,9 @@ func (fs *RemoteFs) ensureFullyCached(path string, size int64) error {
 }
 
 // rename updates local bookkeeping for a path change.
-// It renames the node in the VFS, migrates any lock entry, and clears stale URLs.
+// It renames the node in the VFS and clears stale URLs. A lock this mount holds
+// stays under the old path: the storage keeps it there, so the file under the
+// new path isn't locked, and the lock is deleted there when its handle closes.
 func (fs *RemoteFs) rename(oldpath, newpath string) {
 	// 1) Update the in-memory node map (and parent childPaths) first.
 	//    vfs.rename should handle moving the node and fixing parent listings.
@@ -2934,16 +2905,15 @@ func (fs *RemoteFs) rename(oldpath, newpath string) {
 		fs.offline.renamed(oldpath, newpath)
 	}
 
-	// 2) Move any lock entry old -> new.
 	fs.lockMapMutex.Lock()
-	if li, ok := fs.lockMap[oldpath]; ok {
-		delete(fs.lockMap, oldpath)
-		fs.lockMap[newpath] = li
-	}
+	_, locked := fs.lockMap[oldpath]
 	fs.lockMapMutex.Unlock()
 
-	// 3) Clear any cached presigned URL for this node (path changed).
 	if node != nil {
+		if locked {
+			node.setLockOwner("")
+		}
+		// Clear any cached presigned URL for this node (path changed).
 		node.clearDownloadURI()
 	}
 }
@@ -3095,9 +3065,19 @@ func (fs *RemoteFs) unlock(path string, fh uint64) (errc int) {
 		defer node.lockMutex.Unlock()
 	}
 
-	// Check if lock exists in map - only hold mutex briefly
+	// Check if lock exists in map - only hold mutex briefly. A file renamed while
+	// open can be closed under its new name. Its lock stays under the name it
+	// was opened with, so the lock of the handle is looked up instead.
 	fs.lockMapMutex.Lock()
 	lockInfo, ok := fs.lockMap[path]
+	if !ok || lockInfo.Fh != fh {
+		for lockedPath, held := range fs.lockMap {
+			if held.Fh == fh {
+				path, lockInfo, ok = lockedPath, held, true
+				break
+			}
+		}
+	}
 	fs.lockMapMutex.Unlock()
 
 	if !ok {

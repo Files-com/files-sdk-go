@@ -112,6 +112,12 @@ func (fs *LocalFs) fqPath(path string) string {
 	return fq
 }
 
+// exists reports whether this computer has path.
+func (fs *LocalFs) exists(path string) bool {
+	_, err := os.Lstat(fs.fqPath(path))
+	return err == nil
+}
+
 func (fs *LocalFs) Mkdir(path string, mode uint32) (errc int) {
 	path = fs.fqPath(path)
 	if err := os.MkdirAll(path, os.FileMode(mode)); err != nil {

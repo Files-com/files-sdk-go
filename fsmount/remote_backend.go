@@ -32,7 +32,6 @@ type remoteBackend interface {
 	update(params files_sdk.FileUpdateParams, opts ...files_sdk.RequestResponseOption) (files_sdk.File, error)
 	uploadWithResume(opts ...file.UploadOption) (file.UploadResumable, error)
 	upload(opts ...file.UploadOption) error
-	downloadToFile(params files_sdk.FileDownloadParams, filePath string, opts ...files_sdk.RequestResponseOption) (files_sdk.File, error)
 	download(params files_sdk.FileDownloadParams, opts ...files_sdk.RequestResponseOption) (files_sdk.File, error)
 	downloadRange(params files_sdk.FileDownloadParams, requested cache.ByteRange, opts ...files_sdk.RequestResponseOption) (remoteRangeResponse, error)
 	createLock(params files_sdk.LockCreateParams, opts ...files_sdk.RequestResponseOption) (files_sdk.Lock, error)
@@ -79,10 +78,6 @@ func (b *sdkRemoteBackend) uploadWithResume(opts ...file.UploadOption) (file.Upl
 
 func (b *sdkRemoteBackend) upload(opts ...file.UploadOption) error {
 	return b.fileClient.Upload(opts...)
-}
-
-func (b *sdkRemoteBackend) downloadToFile(params files_sdk.FileDownloadParams, filePath string, opts ...files_sdk.RequestResponseOption) (files_sdk.File, error) {
-	return b.fileClient.DownloadToFile(params, filePath, opts...)
 }
 
 func (b *sdkRemoteBackend) download(params files_sdk.FileDownloadParams, opts ...files_sdk.RequestResponseOption) (files_sdk.File, error) {

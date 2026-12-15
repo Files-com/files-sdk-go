@@ -222,47 +222,6 @@ func TestProviderRemoteBackendAdaptsMetadataOperations(t *testing.T) {
 	}
 }
 
-func TestProviderRemoteBackendDownloadToFile(t *testing.T) {
-	content := "downloaded provider payload"
-	modTime := time.Date(2026, 5, 29, 11, 0, 0, 0, time.UTC)
-	var readPath string
-
-	provider := &testProviderBackend{
-		readFunc: func(_ context.Context, path string) (io.ReadCloser, int64, error) {
-			readPath = path
-			return io.NopCloser(strings.NewReader(content)), int64(len(content)), nil
-		},
-		statFunc: func(_ context.Context, path string) (ProviderEntry, error) {
-			return ProviderEntry{
-				Path:    path,
-				Type:    ProviderTypeFile,
-				Size:    int64(len(content)),
-				ModTime: modTime,
-			}, nil
-		},
-	}
-	backend := &providerRemoteBackend{provider: provider}
-	outputPath := filepath.Join(t.TempDir(), "payload.txt")
-
-	file, err := backend.downloadToFile(files_sdk.FileDownloadParams{Path: "docs/payload.txt"}, outputPath)
-	if err != nil {
-		t.Fatalf("downloadToFile failed: %v", err)
-	}
-	if readPath != "/docs/payload.txt" {
-		t.Fatalf("read path = %q, want /docs/payload.txt", readPath)
-	}
-	if file.Path != "/docs/payload.txt" || file.Size != int64(len(content)) {
-		t.Fatalf("downloaded file metadata = %#v", file)
-	}
-	data, err := os.ReadFile(outputPath)
-	if err != nil {
-		t.Fatalf("ReadFile failed: %v", err)
-	}
-	if string(data) != content {
-		t.Fatalf("downloaded content = %q, want %q", string(data), content)
-	}
-}
-
 func TestProviderRemoteBackendReleasesRejectedDownload(t *testing.T) {
 	body := &providerDownloadBody{Reader: strings.NewReader("provider content")}
 	provider := &testProviderBackend{readFunc: func(context.Context, string) (io.ReadCloser, int64, error) {

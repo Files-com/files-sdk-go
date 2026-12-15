@@ -32,10 +32,6 @@ func TestLinuxDeletingOpenFileDeletesRemoteFileWithoutDownloading(t *testing.T) 
 			deletes++
 			return nil
 		},
-		downloadToFileFunc: func(params files_sdk.FileDownloadParams, filePath string, opts ...files_sdk.RequestResponseOption) (files_sdk.File, error) {
-			t.Fatalf("deleting an open file downloaded %v", params.Path)
-			return files_sdk.File{}, nil
-		},
 	}
 	remote.createNode("/report.xlsx", files_sdk.File{Path: "/report.xlsx", Type: "file", Size: 1024})
 

@@ -3,6 +3,7 @@ package ignore
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 
 	_ "embed"
@@ -42,28 +43,7 @@ func New(overrides ...string) (*ignore.GitIgnore, error) {
 // it will use the default ignore patterns for the current operating system, which is the same
 // behavior as calling New() with no arguments.
 func NewWithAllowList(allowed ...string) (*ignore.GitIgnore, error) {
-	if len(allowed) == 0 {
-		return New()
-	}
-	osIgnoreLines, err := osIgnoreLines()
-	if err != nil {
-		return nil, err
-	}
-
-	// Create a map for quick lookup of allowed patterns
-	allowedMap := make(map[string]struct{}, len(allowed))
-	for _, a := range allowed {
-		allowedMap[a] = struct{}{}
-	}
-
-	// Filter out any osIgnoreLines that are in the allowed list
-	filtered := make([]string, 0, len(osIgnoreLines))
-	for _, line := range osIgnoreLines {
-		if _, ok := allowedMap[line]; !ok {
-			filtered = append(filtered, line)
-		}
-	}
-	return ignore.CompileIgnoreLines(filtered...), nil
+	return NewWithLists(allowed, nil)
 }
 
 // NewWithDenyList creates a new GitIgnore instance based on the OS specific defaults,
@@ -71,23 +51,18 @@ func NewWithAllowList(allowed ...string) (*ignore.GitIgnore, error) {
 // it will use the default ignore patterns for the current operating system, which is the same
 // behavior as calling New() with no arguments.
 func NewWithDenyList(denied ...string) (*ignore.GitIgnore, error) {
-	if len(denied) == 0 {
-		return New()
-	}
+	return NewWithLists(nil, denied)
+}
+
+// NewWithLists creates a new GitIgnore instance based on the OS specific defaults, without
+// the patterns in the allow list and with the patterns in the deny list added.
+func NewWithLists(allowed []string, denied []string) (*ignore.GitIgnore, error) {
 	lines, err := osIgnoreLines()
 	if err != nil {
 		return nil, err
 	}
-	lines = append(lines, denied...)
-	unique := make(map[string]struct{}, len(lines))
-	for _, line := range lines {
-		unique[line] = struct{}{}
-	}
-	var uniqueLines []string
-	for line := range unique {
-		uniqueLines = append(uniqueLines, line)
-	}
-	return ignore.CompileIgnoreLines(uniqueLines...), nil
+	lines = slices.DeleteFunc(lines, func(line string) bool { return slices.Contains(allowed, line) })
+	return ignore.CompileIgnoreLines(append(lines, denied...)...), nil
 }
 
 func osIgnoreLines() ([]string, error) {

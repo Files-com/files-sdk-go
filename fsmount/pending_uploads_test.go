@@ -761,7 +761,7 @@ func TestOfficeSavesWhileTheStorageIsDownAreUploadedLater(t *testing.T) {
 	}
 }
 
-func TestMovingAWaitingSaveToALocalNameKeepsItsContent(t *testing.T) {
+func TestMovingAWaitingSaveToATemporaryNameKeepsItOnTheStorage(t *testing.T) {
 	shortOfflineTimeout(t)
 	storage := newOfflineStorage(map[string]string{"/docs/report.docx": "version 1"})
 	remote, _ := newPendingTestFs(t, storage, privateTempDir(t))
@@ -771,28 +771,31 @@ func TestMovingAWaitingSaveToALocalNameKeepsItsContent(t *testing.T) {
 	if errc := saveMountFile(t, remote, "/docs/report.docx", 0, "version 2", false); errc != 0 {
 		t.Fatalf("saving report.docx offline: errno %d", errc)
 	}
-	// The storage answers again, and the file is moved to a name kept on this
-	// computer, in a folder that has nothing there yet, before its save is
-	// retried.
+	// The storage answers again, and the file is moved to a temporary name
+	// before its save is retried.
 	node, _ := remote.vfs.fetch("/docs/report.docx")
 	release := remote.holdRetries(node)
-	defer release()
 	storage.setDown(false)
 	remote.offline.markReachable()
 	backup := "/docs/~WRL0001.tmp"
 	if errc := fs.Rename("/docs/report.docx", backup); errc != 0 {
 		t.Fatalf("Rename: errno %d", errc)
 	}
-	data, err := os.ReadFile(fs.local.fqPath(backup))
-	if err != nil {
-		t.Fatal(err)
+	if got := readMountFile(t, remote, backup); got != "version 2" {
+		t.Fatalf("the moved file has %q, want the waiting save", got)
 	}
-	if string(data) != "version 2" {
-		t.Fatalf("the moved file has %q, want the waiting save", data)
+	release()
+	remote.pending.kick()
+	waitUntil(t, "the save is uploaded under the temporary name", func() bool {
+		got, _ := storedContent(storage, backup)
+		return got == "version 2"
+	})
+	if _, ok := storedContent(storage, "/docs/report.docx"); ok {
+		t.Fatal("the old name is still on the storage")
 	}
 }
 
-func TestMovingANewEmptyFileToALocalNameDoesNotDownloadIt(t *testing.T) {
+func TestMovingANewEmptyFileToATemporaryNameTransfersNothing(t *testing.T) {
 	storage := newOfflineStorage(map[string]string{"/docs/report.docx": "version 1"})
 	remote, _ := newPendingTestFs(t, storage, privateTempDir(t))
 	readMountFile(t, remote, "/docs/report.docx")
@@ -809,39 +812,23 @@ func TestMovingANewEmptyFileToALocalNameDoesNotDownloadIt(t *testing.T) {
 		t.Fatalf("Release: errno %d", errc)
 	}
 	backup := "/docs/~WRL0001.tmp"
-	if err := os.MkdirAll(filepath.Dir(fs.local.fqPath(backup)), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	if errc := fs.Rename("/docs/new.docx", backup); errc != 0 {
 		t.Fatalf("Rename: errno %d", errc)
 	}
-	if data, err := os.ReadFile(fs.local.fqPath(backup)); err != nil || len(data) != 0 {
-		t.Fatalf("the moved file has %q, %v, want an empty file", data, err)
+	var stat fuse.Stat_t
+	if errc := fs.Getattr(backup, &stat, ^uint64(0)); errc != 0 || stat.Size != 0 {
+		t.Fatalf("Getattr of the moved file: errno %d, size %d, want an empty file", errc, stat.Size)
+	}
+	if errc := fs.Unlink(backup); errc != 0 {
+		t.Fatalf("Unlink: errno %d", errc)
 	}
 	if transfers := publisher.transferEvents(); len(transfers) != 0 {
 		t.Fatalf("the rename reported %d transfers, want none: %+v", len(transfers), transfers)
 	}
-}
-
-func TestMovingAFileGoneFromTheStorageToALocalNameLeavesADeletableFile(t *testing.T) {
-	storage := newOfflineStorage(map[string]string{"/docs/report.docx": "version 1"})
-	remote, _ := newPendingTestFs(t, storage, privateTempDir(t))
-	readMountFile(t, remote, "/docs/report.docx")
-	fs := newPendingTestFilescomfs(t, remote)
-	if err := storage.remove("/docs/report.docx"); err != nil {
-		t.Fatal(err)
-	}
-	backup := "/docs/~WRL0001.tmp"
-	// Office made its temporary file in the folder first.
-	if err := os.MkdirAll(filepath.Dir(fs.local.fqPath(backup)), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if errc := fs.Rename("/docs/report.docx", backup); errc != 0 {
-		t.Fatalf("Rename: errno %d", errc)
-	}
-	// Windows doesn't delete a file that is still open.
-	if err := os.Remove(fs.local.fqPath(backup)); err != nil {
-		t.Fatalf("deleting the moved file: %v", err)
+	for _, path := range []string{"/docs/new.docx", backup} {
+		if _, ok := storedContent(storage, path); ok {
+			t.Fatalf("%s reached the storage", path)
+		}
 	}
 }
 

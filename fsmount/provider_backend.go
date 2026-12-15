@@ -218,37 +218,6 @@ func (b *providerRemoteBackend) upload(opts ...file.UploadOption) error {
 	return errProviderUploadNotSupported
 }
 
-func (b *providerRemoteBackend) downloadToFile(params files_sdk.FileDownloadParams, filePath string, opts ...files_sdk.RequestResponseOption) (files_sdk.File, error) {
-	ctx := providerContext(opts...)
-	path := params.Path
-	if path == "" {
-		path = params.File.Path
-	}
-	reader, size, err := b.provider.Read(ctx, cleanProviderPath(path))
-	if os.IsNotExist(err) {
-		err = providerNotFound(path, err)
-	}
-	if err != nil {
-		return files_sdk.File{}, err
-	}
-	defer reader.Close()
-
-	out, err := os.Create(filePath)
-	if err != nil {
-		return files_sdk.File{}, err
-	}
-	defer out.Close()
-	if _, err := io.Copy(out, reader); err != nil {
-		return files_sdk.File{}, err
-	}
-	entry, err := b.provider.Stat(ctx, cleanProviderPath(path))
-	if err != nil {
-		entry = providerEntryForPath(path, ProviderTypeFile)
-		entry.Size = size
-	}
-	return entry.sdkFile(), nil
-}
-
 func (b *providerRemoteBackend) download(params files_sdk.FileDownloadParams, opts ...files_sdk.RequestResponseOption) (files_sdk.File, error) {
 	ctx := providerContext(opts...)
 	path := params.Path

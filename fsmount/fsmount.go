@@ -674,12 +674,21 @@ func commonIgnorePatterns() []string {
 	}
 }
 
+// uploadedIgnorePatterns returns default ignore patterns the mount doesn't use: they match
+// real documents (report~.final.docx) and Windows shortcuts, which belong on the storage.
+func uploadedIgnorePatterns() []string {
+	return []string{
+		"*~.*",
+		"*.lnk",
+	}
+}
+
 func ignoreFromPatterns(patterns []string) (*gogitignore.GitIgnore, error) {
 	switch patterns {
 	case nil:
 		// use OS-specific defaults + additional common patterns
 		combined := append(additionalIgnorePatterns(), commonIgnorePatterns()...)
-		return ignore.NewWithDenyList(combined...)
+		return ignore.NewWithLists(uploadedIgnorePatterns(), combined)
 	default:
 		// use provided override patterns
 		return ignore.New(patterns...)
