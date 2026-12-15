@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -87,7 +89,12 @@ func localNameBelow(remoteFolder, remotePath string) (string, error) {
 	}
 	name, err := filepath.Localize(below)
 	if err != nil {
-		return "", fmt.Errorf("download: server path %q is not a valid local path below %q: %w", remotePath, remoteFolder, err)
+		return "", fmt.Errorf("download: server path %q is not a valid file name on this computer", remotePath)
+	}
+	for _, segment := range strings.Split(below, "/") {
+		if isWindowsDeviceName(segment) {
+			return "", fmt.Errorf("download: server path %q is not a valid file name on this computer", remotePath)
+		}
 	}
 	return name, nil
 }
@@ -105,9 +112,43 @@ func localNameOf(remotePath string) (string, error) {
 	}
 	name, err := filepath.Localize(normalized[strings.LastIndex(normalized, "/")+1:])
 	if err != nil {
-		return "", fmt.Errorf("download: server path %q does not end in a valid local name: %w", remotePath, err)
+		return "", fmt.Errorf("download: server path %q is not a valid file name on this computer", remotePath)
+	}
+	if isWindowsDeviceName(name) {
+		return "", fmt.Errorf("download: server path %q is not a valid file name on this computer", remotePath)
 	}
 	return name, nil
+}
+
+// refuseDeviceName refuses a local path the caller chose when its last element
+// is a name Windows reserves for a device, such as NUL, CON or COM1. A download
+// to that path would report success while the bytes go to the device.
+func refuseDeviceName(path string) error {
+	if !isWindowsDeviceName(filepath.Base(path)) {
+		return nil
+	}
+	return fmt.Errorf("download: \"%s\" is not a valid file name on this computer: Windows reserves \"%s\" for a device", path, filepath.Base(path))
+}
+
+// windowsDeviceName matches a name Windows reserves for a device, in any case,
+// with any spaces after it, then anything after a dot or a colon, such as the
+// extension in NUL.txt. The same pattern is in every Files.com SDK.
+var windowsDeviceName = regexp.MustCompile(`(?is)^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9\x{b9}\x{b2}\x{b3}]) *([.:].*)?$`)
+
+// isWindowsDeviceName reports whether, on Windows, name is a device name. A
+// bare device name is always a device. Anything after it, such as the
+// extension in NUL.txt, makes it a device on some Windows versions and a file
+// on others, so Windows decides those names, through filepath.IsLocal. Other
+// platforms reserve no names.
+func isWindowsDeviceName(name string) bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	match := windowsDeviceName.FindStringSubmatchIndex(name)
+	if match == nil {
+		return false
+	}
+	return match[2] < 0 || !filepath.IsLocal(name)
 }
 
 // remoteSegments splits a slash-separated remote path into its elements. The

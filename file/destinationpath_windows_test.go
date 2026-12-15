@@ -46,7 +46,7 @@ func TestDownloadFolder_rejectsWindowsPathForms(t *testing.T) {
 
 			rejected := findStatus(t, job, serverPath)
 			assert.Equal(t, status.Errored, rejected.Status())
-			require.ErrorContains(t, rejected.Err(), "not a valid local path")
+			require.ErrorContains(t, rejected.Err(), "is not a valid file name on this computer")
 			var classified interface{ ErrorType() string }
 			require.ErrorAs(t, ToStatusFile(rejected).Err, &classified)
 			assert.Equal(t, "invalid_path", classified.ErrorType())
@@ -64,30 +64,42 @@ func TestDownloadFolder_rejectsWindowsPathForms(t *testing.T) {
 // path on that drive or lose its prefix, and a stream name must not open
 // another file. The drive prefix is the working directory's own drive, whose
 // current directory is the working directory, so a download that escaped
-// would replace victim.txt or add an entry beside it.
-func TestClient_Downloader_rejectsDefaultLocalNameWindowsReserves(t *testing.T) {
+// would replace victim.txt or add an entry beside it. A LocalPath whose last
+// element is a device name is refused before anything is requested, whether
+// the remote path is a file or a folder.
+func TestClient_Downloader_rejectsLocalNameWindowsReserves(t *testing.T) {
 	root := t.TempDir()
 	t.Chdir(root)
 	drive := filepath.VolumeName(root)
 	require.Len(t, drive, 2, "the working directory must be on a drive letter")
 	cases := map[string]struct {
 		remotePath string
+		localPath  string
 		mock       func(server *MockAPIServer)
 	}{
-		"file with a drive prefix at the root": {drive + "victim.txt", func(server *MockAPIServer) {
+		"file to a path naming a device": {"reports/victim.txt", "nul", func(server *MockAPIServer) {
+			mockFolder(server, "reports", map[string][]byte{"victim.txt": []byte("replacement")})
+		}},
+		"folder to a path naming a device": {"reports", filepath.Join(root, "CONIN$"), func(server *MockAPIServer) {
+			mockFolder(server, "reports", map[string][]byte{"victim.txt": []byte("replacement")})
+		}},
+		"file to a path naming a reserved port": {"reports/victim.txt", "COM0", func(server *MockAPIServer) {
+			mockFolder(server, "reports", map[string][]byte{"victim.txt": []byte("replacement")})
+		}},
+		"file with a drive prefix at the root": {drive + "victim.txt", "", func(server *MockAPIServer) {
 			server.MockFiles[drive+"victim.txt"] = mockFile{
 				SizeTrust: TrustedSizeValue,
 				Data:      []byte("replacement"),
 				File:      files_sdk.File{Path: drive + "victim.txt", DisplayName: drive + "victim.txt", Type: "file", Size: int64(len("replacement"))},
 			}
 		}},
-		"file with a drive prefix in a folder": {"reports/" + drive + "victim.txt", func(server *MockAPIServer) {
+		"file with a drive prefix in a folder": {"reports/" + drive + "victim.txt", "", func(server *MockAPIServer) {
 			mockFolder(server, "reports", map[string][]byte{drive + "victim.txt": []byte("replacement")})
 		}},
-		"file with a stream name": {"reports/victim.txt::$DATA", func(server *MockAPIServer) {
+		"file with a stream name": {"reports/victim.txt::$DATA", "", func(server *MockAPIServer) {
 			mockFolder(server, "reports", map[string][]byte{"victim.txt::$DATA": []byte("replacement")})
 		}},
-		"folder with a drive prefix": {"reports/" + drive + "stuff", func(server *MockAPIServer) {
+		"folder with a drive prefix": {"reports/" + drive + "stuff", "", func(server *MockAPIServer) {
 			mockFolder(server, "reports/"+drive+"stuff", map[string][]byte{"victim.txt": []byte("replacement")})
 		}},
 	}
@@ -100,6 +112,7 @@ func TestClient_Downloader_rejectsDefaultLocalNameWindowsReserves(t *testing.T) 
 
 			job := server.Client().Downloader(DownloaderParams{
 				RemotePath:  c.remotePath,
+				LocalPath:   c.localPath,
 				RetryPolicy: RetryPolicy{Type: RetryUnfinished, RetryCount: 2},
 			})
 			job.Start()
@@ -117,6 +130,9 @@ func TestClient_Downloader_rejectsDefaultLocalNameWindowsReserves(t *testing.T) 
 			entries, err := os.ReadDir(".")
 			require.NoError(t, err)
 			assert.Len(t, entries, 1, "nothing may be written beside victim.txt")
+			if c.localPath != "" {
+				assert.Empty(t, server.TrackRequest, "nothing may be requested for a refused local path")
+			}
 		})
 	}
 }

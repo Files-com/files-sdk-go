@@ -23,10 +23,11 @@ import (
 func downloader(ctx context.Context, fileSys fs.FS, params DownloaderParams, opts ...files_sdk.RequestResponseOption) *Job {
 	job := (&Job{}).Init()
 	SetJobParams(job, direction.DownloadType, params, params.config.Logger, fileSys)
-	// localNameErr is why the remote path's name cannot be the local name when
-	// the caller gives none. LocalPath then keeps the caller's value, so a
-	// retry comes to the same answer.
-	var localNameErr error
+	// localNameErr is why the local path cannot be used: the caller's path names
+	// a device, or the remote path's name cannot be the local name when the
+	// caller gives none. LocalPath then keeps the caller's value, so a retry
+	// comes to the same answer.
+	localNameErr := refuseDeviceName(params.LocalPath)
 	job.Config = params.config
 	if params.PriorJobCheckpoint != nil {
 		job.CompletedPaths = make(map[string]struct{}, len(params.PriorJobCheckpoint.CompletedPaths))
@@ -54,6 +55,9 @@ func downloader(ctx context.Context, fileSys fs.FS, params DownloaderParams, opt
 		if job.RemotePath == "" {
 			job.RemotePath = "."
 		}
+	}
+	// A refused local path is reported before the remote path is looked up.
+	if params.RemoteFile.Path == "" && localNameErr == nil {
 		var remoteType directory.Type
 		remoteFile, err := fileSys.Open(params.RemotePath)
 		remoteType = directory.Dir // default to Dir not found error will have to be dealt with downstream

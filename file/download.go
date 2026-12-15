@@ -44,8 +44,13 @@ func (c *Client) DownloadRetry(job Job, opts ...files_sdk.RequestResponseOption)
 
 // DownloadToFile creates or truncates filePath and writes the downloaded file to
 // it. The file and the response body are closed before it returns; a partially
-// written file is left in place when the download fails.
+// written file is left in place when the download fails. On Windows, a
+// filePath whose last element is a device name such as NUL is refused as an
+// invalid path before the request is sent.
 func (c *Client) DownloadToFile(params files_sdk.FileDownloadParams, filePath string, opts ...files_sdk.RequestResponseOption) (file files_sdk.File, err error) {
+	if err := refuseDeviceName(filePath); err != nil {
+		return files_sdk.File{}, downloadPathError{err}
+	}
 	out, err := os.Create(filePath)
 	if err != nil {
 		return files_sdk.File{}, err
