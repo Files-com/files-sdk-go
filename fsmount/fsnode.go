@@ -743,6 +743,44 @@ func (n *fsNode) writeSessionRecordProgress(delta int64) *transferReporter {
 	return nil
 }
 
+// writeSessionRecordActivity records that the running upload still moves,
+// without counting bytes: its storage client sends what it read earlier, or the
+// storage answers while it finishes the upload.
+func (n *fsNode) writeSessionRecordActivity() {
+	session := n.getWriteSession()
+	if session == nil {
+		return
+	}
+
+	session.mu.Lock()
+	upload := session.upload
+	session.mu.Unlock()
+	if upload != nil {
+		upload.recordActivity()
+	}
+}
+
+// writeSessionAcknowledgeUpload makes the save of the running upload one that
+// waits for the storage, so a close that waited for the upload succeeds while
+// the upload goes on. The upload then ends like the retry of a waiting save: a
+// failure that waits for the storage is retried, and a save the storage
+// refuses stays on this computer. It reports whether an upload was running.
+func (n *fsNode) writeSessionAcknowledgeUpload() bool {
+	session := n.getWriteSession()
+	if session == nil {
+		return false
+	}
+
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.upload == nil || session.lastUploadErr != nil {
+		return false
+	}
+	session.uploadDeferred = true
+	session.deferredGeneration = session.uploadGeneration
+	return true
+}
+
 func (n *fsNode) poisonedWriteSessionErr() error {
 	n.writeMu.Lock()
 	session := n.writeSession
@@ -886,6 +924,12 @@ func (u *activeUpload) recordProgress(delta int64) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.bytesWritten += delta
+	u.lastActivity = time.Now()
+}
+
+func (u *activeUpload) recordActivity() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
 	u.lastActivity = time.Now()
 }
 

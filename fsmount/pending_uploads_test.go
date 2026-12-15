@@ -219,6 +219,133 @@ func TestWaitingSaveOpensAfterItsInfoExpires(t *testing.T) {
 	}
 }
 
+// stalledSaveFs returns a mount whose first upload answers, then sends
+// nothing until release is closed and ends with result. Later uploads go to
+// storage.
+func stalledSaveFs(t *testing.T, result error) (fs *RemoteFs, storage *offlineStorage, release chan struct{}, attempts *atomic.Int32) {
+	t.Helper()
+	timeout := fsyncTimeout
+	fsyncTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { fsyncTimeout = timeout })
+	storage = newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ = newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	upload := fs.uploadWorkingCopy
+	release = make(chan struct{})
+	attempts = &atomic.Int32{}
+	fs.uploadWorkingCopy = func(ctx context.Context, node *fsNode, path string, reader uploadWorkingCopyReader, mtime time.Time, fh uint64) (uploadedFileMetadata, error) {
+		if attempts.Add(1) == 1 {
+			storageAnswered(ctx)
+			<-release
+			if result != nil {
+				return uploadedFileMetadata{}, result
+			}
+		}
+		return upload(ctx, node, path, reader, mtime, fh)
+	}
+	return fs, storage, release, attempts
+}
+
+// A close doesn't fail when its upload stops sending, as when the network
+// drops in the middle of a big save. The save waits for the storage, and the
+// upload goes on: stopping it would leave part of the file on storage that
+// writes in place, such as SFTP.
+func TestStalledSaveSucceedsAndItsUploadGoesOn(t *testing.T) {
+	fs, storage, release, attempts := stalledSaveFs(t, nil)
+
+	if errc := saveMountFile(t, fs, "/docs/new.txt", 0, "saved while the network dropped", true); errc != 0 {
+		t.Fatalf("saving new.txt: errno %d", errc)
+	}
+	if _, ok := storedContent(storage, "/docs/new.txt"); ok {
+		t.Fatal("the storage has new.txt before its upload finished")
+	}
+	if got := readMountFile(t, fs, "/docs/new.txt"); got != "saved while the network dropped" {
+		t.Fatalf("new.txt = %q", got)
+	}
+
+	close(release)
+	waitUntil(t, "the save is uploaded", func() bool {
+		got, _ := storedContent(storage, "/docs/new.txt")
+		return got == "saved while the network dropped"
+	})
+	waitUntilNoWaitingSaves(t, fs)
+	if n := attempts.Load(); n != 1 {
+		t.Fatalf("%d uploads, want 1", n)
+	}
+}
+
+// The stalled save's upload fails because the storage can't be reached, so the
+// save is uploaded again once it answers.
+func TestStalledSaveIsRetriedWhenItsUploadFails(t *testing.T) {
+	fs, storage, release, _ := stalledSaveFs(t, errOfflineTestUnreachable)
+
+	if errc := saveMountFile(t, fs, "/docs/new.txt", 0, "saved while the network dropped", true); errc != 0 {
+		t.Fatalf("saving new.txt: errno %d", errc)
+	}
+	close(release)
+	node, _ := fs.vfs.fetch("/docs/new.txt")
+	waitUntil(t, "the failed upload waits for the storage", func() bool {
+		session := node.getWriteSession()
+		session.mu.Lock()
+		defer session.mu.Unlock()
+		return session.uploadDeferred && !session.uploading
+	})
+
+	storageAnswersAgain(fs, storage)
+	waitUntil(t, "the save is uploaded", func() bool {
+		got, _ := storedContent(storage, "/docs/new.txt")
+		return got == "saved while the network dropped"
+	})
+	waitUntilNoWaitingSaves(t, fs)
+}
+
+// Two closes that wait for the same stalled upload both succeed.
+func TestOverlappingClosesOfAStalledSaveBothSucceed(t *testing.T) {
+	fs, storage, release, _ := stalledSaveFs(t, nil)
+
+	path := "/docs/new.txt"
+	errc, first := fs.Create(path, fuse.O_RDWR|fuse.O_CREAT, 0o644)
+	if errc != 0 {
+		t.Fatalf("creating new.txt: errno %d", errc)
+	}
+	content := "saved from two handles"
+	if n := fs.Write(path, []byte(content), 0, first); n != len(content) {
+		t.Fatalf("Write returned %d", n)
+	}
+	errc, second := fs.Open(path, fuse.O_RDWR)
+	if errc != 0 {
+		t.Fatalf("opening new.txt again: errno %d", errc)
+	}
+	results := make(chan int, 2)
+	for _, fh := range []uint64{first, second} {
+		go func() { results <- fs.Flush(path, fh) }()
+	}
+	for range 2 {
+		if errc := <-results; errc != 0 {
+			t.Fatalf("Flush returned errno %d, want 0 for both closes", errc)
+		}
+	}
+
+	close(release)
+	fs.Release(path, first)
+	fs.Release(path, second)
+	waitUntil(t, "the save is uploaded", func() bool {
+		got, _ := storedContent(storage, path)
+		return got == content
+	})
+	waitUntilNoWaitingSaves(t, fs)
+}
+
+// waitUntilNoWaitingSaves waits until the uploads of the saves are done with
+// their records and working copies.
+func waitUntilNoWaitingSaves(t *testing.T, fs *RemoteFs) {
+	t.Helper()
+	waitUntil(t, "the saves' records and working copies are removed", func() bool {
+		entries, err := os.ReadDir(fs.pending.dir)
+		return err == nil && len(entries) == 0
+	})
+}
+
 func TestSaveTheStorageDoesNotAnswerWaitsRightAway(t *testing.T) {
 	timeout := offlineRemoteTimeout
 	offlineRemoteTimeout = 100 * time.Millisecond

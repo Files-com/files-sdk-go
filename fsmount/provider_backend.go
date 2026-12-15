@@ -44,6 +44,11 @@ type ProviderEntry struct {
 
 // ProviderBackend is the direct provider interface used by fsmount when the
 // caller supplies a non-Files.com backend.
+//
+// A file that is closed waits for its upload while Write reads the file or
+// calls UploadSending(ctx). A backend whose storage client reads a whole part
+// before it sends it calls UploadSending(ctx) as it sends, so the close keeps
+// waiting for an upload that is still sending.
 type ProviderBackend interface {
 	Stat(ctx context.Context, path string) (ProviderEntry, error)
 	List(ctx context.Context, path string) ([]ProviderEntry, error)
@@ -52,6 +57,16 @@ type ProviderBackend interface {
 	Mkdir(ctx context.Context, path string) error
 	Delete(ctx context.Context, path string, recursive bool) error
 	Rename(ctx context.Context, sourcePath string, destinationPath string) error
+}
+
+type uploadSendingKey struct{}
+
+// UploadSending returns the function a ProviderBackend calls each time it sends
+// part of the upload that Write was given ctx for, or nil when nothing waits
+// for that upload.
+func UploadSending(ctx context.Context) func() {
+	sending, _ := ctx.Value(uploadSendingKey{}).(func())
+	return sending
 }
 
 // ProviderMtimeBackend is optional. Backends that can persist an explicit

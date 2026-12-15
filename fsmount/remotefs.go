@@ -2096,10 +2096,18 @@ func (fs *RemoteFs) flushWriteSession(path string, node *fsNode, fh uint64) (err
 		fs.logWriteSessionMilestone(path, "flush_save_waiting", fh, session, "")
 		return 0
 	}
+	if session.uploadDeferred && (session.uploading || session.finalizing) && session.generation == session.deferredGeneration {
+		// The save already counts as done and waits for the storage, which an
+		// upload or a retry sends it to. Nothing changed since, so the close
+		// doesn't wait for it.
+		session.mu.Unlock()
+		fs.logWriteSessionMilestone(path, "flush_save_waiting_upload_running", fh, session, "")
+		return 0
+	}
 	if session.uploading || session.finalizing {
 		session.mu.Unlock()
 		fs.logWriteSessionMilestone(path, "flush_wait_existing_upload", fh, session, "")
-		if err := node.waitForUploadWithProgressTimeout(fsyncTimeout); err != nil {
+		if err := fs.waitForClosedUpload(path, node, session, fh); err != nil {
 			if errors.Is(err, context.DeadlineExceeded) {
 				fs.logWriteSessionMilestone(path, "flush_wait_timeout", fh, session, "errc=%d errno=%s", -fuse.ETIMEDOUT, formatFuseErrno(-fuse.ETIMEDOUT))
 				return -fuse.ETIMEDOUT
@@ -2157,7 +2165,7 @@ func (fs *RemoteFs) flushWriteSession(path string, node *fsNode, fh uint64) (err
 		fs.finalizeUploadFromWorkingCopy(parent, path, node, session, fh)
 	}()
 
-	if err := node.waitForUploadWithProgressTimeout(fsyncTimeout); err != nil {
+	if err := fs.waitForClosedUpload(path, node, session, fh); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			fs.logWriteSessionMilestone(path, "flush_finalize_timeout", fh, session, "errc=%d errno=%s", -fuse.ETIMEDOUT, formatFuseErrno(-fuse.ETIMEDOUT))
 			return -fuse.ETIMEDOUT
@@ -2171,6 +2179,30 @@ func (fs *RemoteFs) flushWriteSession(path string, node *fsNode, fh uint64) (err
 	}
 	fs.logWriteSessionMilestone(path, "flush_completed", fh, session, "")
 	return 0
+}
+
+// waitForClosedUpload waits for the upload of a file being closed. An upload
+// that stops moving for fsyncTimeout makes it return context.DeadlineExceeded,
+// unless the disk cache keeps the save: the save then counts as done and waits
+// for the storage, and the upload goes on. The upload isn't stopped, because
+// storage that writes in place, such as SFTP, would keep part of the file.
+func (fs *RemoteFs) waitForClosedUpload(path string, node *fsNode, session *writeSession, fh uint64) error {
+	err := node.waitForUploadWithProgressTimeout(fsyncTimeout)
+	if !errors.Is(err, context.DeadlineExceeded) || fs.pending == nil {
+		return err
+	}
+	session.mu.Lock()
+	recorded := fs.pending.recorded(session.workingCopyPath)
+	session.mu.Unlock()
+	if !recorded {
+		return err
+	}
+	if !node.writeSessionAcknowledgeUpload() {
+		// The upload ended meanwhile.
+		return node.waitForUploadWithProgressTimeout(fsyncTimeout)
+	}
+	fs.logWriteSessionMilestone(path, "flush_upload_stalled", fh, session, "")
+	return nil
 }
 
 func (fs *RemoteFs) finalizeUploadFromWorkingCopy(parent context.Context, path string, node *fsNode, session *writeSession, fh uint64) {
@@ -2299,12 +2331,22 @@ func (fs *RemoteFs) finalizeUploadFromWorkingCopy(parent context.Context, path s
 	// The storage now has this version, which a later save or delete of the
 	// file starts from.
 	session.baselineSize, session.baselineMtime = uploaded.size, uploaded.modTime
+	// A close that stopped waiting for this upload left the session for it,
+	// and a retry clears its own.
+	acknowledged := session.uploadDeferred && !session.retrying
 	session.mu.Unlock()
 	fs.log.Info("Upload completed from working copy: %v (%v)", remotePath, localPath)
 	transfer.Complete(sessionSnapshot.currentSize)
 	_ = node.writeSessionFinishUpload(uploaded.size, nil)
 	if fs.pending != nil {
 		fs.pending.forgetSession(session, workingCopyPath)
+	}
+	if acknowledged {
+		// Unless something has the file open, its working copy is no longer
+		// needed.
+		if err := node.clearIdleWriteSession(session); err != nil {
+			fs.log.Debug("RemoteFs: failed clearing the session of %v: %v", path, err)
+		}
 	}
 	fs.logWriteSessionMilestone(path, "upload_finalize_completed", fh, session, "size=%d", uploaded.size)
 }
@@ -2326,6 +2368,9 @@ func (fs *RemoteFs) uploadWorkingCopyWithSDK(ctx context.Context, node *fsNode, 
 		file.UploadWithSize(fileInfo.Size()),
 		file.UploadWithProvidedMtime(mtime),
 		file.UploadWithProgress(answeredProgress(ctx, fs.uploadProgressFunc(node))),
+		// Files.com answers every few seconds while it finishes a big upload,
+		// which can take longer than a close waits without progress.
+		file.UploadWithFinalizationProgress(func(*int64) { node.writeSessionRecordActivity() }),
 		file.WithUploadStartedCallback(func(part files_sdk.FileUploadPart) {
 			storageAnswered(ctx)
 			fs.log.Debug("RemoteFs: Uploading part number %d, of: %v, ref: '%v'", part.PartNumber, remotePath, part.Ref)
@@ -2368,6 +2413,7 @@ func (fs *RemoteFs) uploadWorkingCopyToProvider(ctx context.Context, node *fsNod
 			reader:   reader,
 			progress: answeredProgress(ctx, fs.uploadProgressFunc(node)),
 		}
+		ctx = context.WithValue(ctx, uploadSendingKey{}, node.writeSessionRecordActivity)
 	}
 	remotePath := fs.remotePath(path)
 	entry, err := fs.providerBackend.Write(ctx, remotePath, writeReader, fileInfo.Size(), mtime)

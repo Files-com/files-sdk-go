@@ -24,15 +24,15 @@ const (
 	// report it: GNOME Files rejects every rename on a filesystem that
 	// reports 0.
 	maxNameLength = 255
-
-	// Maximum time without upload progress before Fsync gives up.
-	// The deadline resets on every transferred chunk, so large but actively
-	// uploading files (e.g. InDesign, Photoshop) never time out prematurely.
-	// A timeout only fires when the remote stops responding entirely.
-	fsyncTimeout = 30 * time.Second
 )
 
 var (
+	// fsyncTimeout is how long a close waits for an upload that has stopped
+	// moving: it neither reads the file, sends it, nor gets answers while the
+	// storage finishes it. An upload that keeps moving is waited for, however
+	// long it takes.
+	fsyncTimeout = 30 * time.Second
+
 	// This is the length of time used when establishing a lock on a file.
 	// This is used to prevent the lock from being held indefinitely if the lock is not released properly.
 	fileLockSeconds = int64((1 * time.Hour).Seconds())

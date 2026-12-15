@@ -3160,6 +3160,74 @@ func TestRemoteFsRenameAfterFirstUploadDestinationCapturedMovesRemoteFile(t *tes
 	}
 }
 
+// flushProviderUpload closes a new file written to a provider mount whose Write runs write
+// after reading the whole file, as S3 reads a part before sending it, and returns Flush's
+// result.
+func flushProviderUpload(t *testing.T, write func(ctx context.Context)) int {
+	t.Helper()
+	timeout := fsyncTimeout
+	fsyncTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { fsyncTimeout = timeout })
+
+	fs, vfs, _ := newTestRemoteFs(t)
+	t.Cleanup(vfs.destroy)
+	provider := &testProviderBackend{
+		writeFunc: func(ctx context.Context, path string, reader io.Reader, _ int64, modTime time.Time) (ProviderEntry, error) {
+			n, err := io.Copy(io.Discard, reader)
+			if err != nil {
+				return ProviderEntry{}, err
+			}
+			write(ctx)
+			return ProviderEntry{Path: path, Type: ProviderTypeFile, Size: n, ModTime: modTime}, nil
+		},
+	}
+	fs.providerBackend = provider
+	fs.backend = &providerRemoteBackend{provider: provider}
+	fs.uploadWorkingCopy = fs.uploadWorkingCopyToProvider
+
+	path := "/big.bin"
+	errno, fh := fs.Create(path, fuse.O_RDWR, 0o644)
+	if errno != 0 {
+		t.Fatalf("Create returned unexpected error: %d", errno)
+	}
+	payload := []byte("content read in one part")
+	if n := fs.Write(path, payload, 0, fh); n != len(payload) {
+		t.Fatalf("Write returned %d, want %d", n, len(payload))
+	}
+	t.Cleanup(func() { fs.Release(path, fh) })
+	return fs.Flush(path, fh)
+}
+
+// A storage client that reads a whole part and then sends it reads nothing for as long as the
+// part takes to send. The close waits for it while it sends.
+func TestRemoteFsProviderCloseWaitsForUploadThatSends(t *testing.T) {
+	errno := flushProviderUpload(t, func(ctx context.Context) {
+		sending := UploadSending(ctx)
+		if sending == nil {
+			t.Error("UploadSending returned nil for a closed file's upload")
+			return
+		}
+		// Longer than the timeout and its first two checks, which run a second apart.
+		for range 25 {
+			time.Sleep(100 * time.Millisecond)
+			sending()
+		}
+	})
+	if errno != 0 {
+		t.Fatalf("Flush returned %d, want 0 for an upload that kept sending", errno)
+	}
+}
+
+// An upload that stops sending still ends the close.
+func TestRemoteFsProviderCloseTimesOutWhenUploadStopsSending(t *testing.T) {
+	release := make(chan struct{})
+	errno := flushProviderUpload(t, func(context.Context) { <-release })
+	close(release)
+	if errno != -fuse.ETIMEDOUT {
+		t.Fatalf("Flush returned %d, want ETIMEDOUT for an upload that stopped", errno)
+	}
+}
+
 // Provider mounts write the working copy themselves. A rename that arrives while that write
 // is running must wait for it and move the written file, or the file keeps its old name.
 func TestRemoteFsProviderRenameDuringFirstUploadMovesWrittenFile(t *testing.T) {
