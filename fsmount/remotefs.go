@@ -3864,34 +3864,29 @@ func (fs *RemoteFs) Access(path string, mask uint32) int {
 	}
 
 	permissions := node.getRemotePermissions()
+	deny := func(source string) int {
+		localPath, remotePath := fs.paths(path)
+		fs.log.Debug("mount_permission_denied source=%s op=Access path=%q remote_path=%q local_path=%q mask=%d permissions=%q errc=%d errno=%s", source, path, remotePath, localPath, mask, permissions, -fuse.EACCES, formatFuseErrno(-fuse.EACCES))
+		return -fuse.EACCES
+	}
+
+	// Execute access follows the mode Getattr reports. Files have no execute bit
+	// there, whatever permissions the storage reports.
+	if mask&accessMaskExecute != 0 && getStat(node.info, nil, 0, 0).Mode&0o111 == 0 {
+		return deny("access_mode")
+	}
 	if permissions == "" {
 		return 0
 	}
-
 	if mask&accessMaskRead != 0 && !node.isReadable() {
-		localPath, remotePath := fs.paths(path)
-		fs.log.Debug("mount_permission_denied source=access_permissions op=Access path=%q remote_path=%q local_path=%q mask=%d permissions=%q errc=%d errno=%s", path, remotePath, localPath, mask, permissions, -fuse.EACCES, formatFuseErrno(-fuse.EACCES))
-		return -fuse.EACCES
+		return deny("access_permissions")
 	}
 	if mask&accessMaskWrite != 0 && !node.isWritable() {
-		localPath, remotePath := fs.paths(path)
-		fs.log.Debug("mount_permission_denied source=access_permissions op=Access path=%q remote_path=%q local_path=%q mask=%d permissions=%q errc=%d errno=%s", path, remotePath, localPath, mask, permissions, -fuse.EACCES, formatFuseErrno(-fuse.EACCES))
-		return -fuse.EACCES
+		return deny("access_permissions")
 	}
-	if mask&accessMaskExecute != 0 {
-		if node.info.nodeType == nodeTypeDir {
-			if !node.isListable() {
-				localPath, remotePath := fs.paths(path)
-				fs.log.Debug("mount_permission_denied source=access_permissions op=Access path=%q remote_path=%q local_path=%q mask=%d permissions=%q errc=%d errno=%s", path, remotePath, localPath, mask, permissions, -fuse.EACCES, formatFuseErrno(-fuse.EACCES))
-				return -fuse.EACCES
-			}
-		} else {
-			localPath, remotePath := fs.paths(path)
-			fs.log.Debug("mount_permission_denied source=access_permissions op=Access path=%q remote_path=%q local_path=%q mask=%d permissions=%q errc=%d errno=%s", path, remotePath, localPath, mask, permissions, -fuse.EACCES, formatFuseErrno(-fuse.EACCES))
-			return -fuse.EACCES
-		}
+	if mask&accessMaskExecute != 0 && !node.isListable() {
+		return deny("access_permissions")
 	}
-
 	return 0
 }
 

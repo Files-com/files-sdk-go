@@ -40,6 +40,22 @@ func (fs *LocalFs) Getattr(path string, stat *fuse.Stat_t, fh uint64) (errc int)
 	return errc
 }
 
+// Access checks the mode of the file kept on this computer, the one Getattr
+// reports. After an ENOSYS, the kernel stops calling Access for the rest of the
+// mount and lets every check pass, so every file would report as executable.
+func (fs *LocalFs) Access(path string, mask uint32) int {
+	fq := fs.fqPath(path)
+	errc := 0
+	if err := syscall.Access(fq, mask); err != nil {
+		errc = -fuse.EIO
+		if errno, ok := err.(syscall.Errno); ok {
+			errc = -int(errno)
+		}
+	}
+	fs.log.Trace("LocalFs: Access: path=%v, mask=%v, errc=%v", fq, mask, errc)
+	return errc
+}
+
 func (fs *LocalFs) createLocalNode(path string, entry os.DirEntry) (*fsNode, error) {
 	var nt nodeType
 	if entry.IsDir() {

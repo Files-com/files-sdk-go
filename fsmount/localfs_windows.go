@@ -12,6 +12,14 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// Access checks file access permissions. WinFsp doesn't call it.
+// The return value of -fuse.ENOSYS indicates the method is not supported.
+func (fs *LocalFs) Access(path string, mask uint32) int {
+	path = fs.fqPath(path)
+	fs.log.Trace("LocalFs: Access: path=%v, mask=%v", path, mask)
+	return -fuse.ENOSYS
+}
+
 func (fs *LocalFs) Getattr(path string, stat *fuse.Stat_t, fh uint64) (errc int) {
 	fs.vfs.ensureContextOwner()
 	if stat == nil {

@@ -6001,6 +6001,21 @@ func TestRemoteFsAccessUsesKnownRemotePermissions(t *testing.T) {
 	}
 }
 
+func TestRemoteFsAccessFollowsModeForExecute(t *testing.T) {
+	fs, vfs, _ := newTestRemoteFs(t)
+	defer vfs.destroy()
+
+	vfs.getOrCreate("/unknown.txt", nodeTypeFile)
+	vfs.getOrCreate("/unknown", nodeTypeDir)
+
+	if errc := fs.Access("/unknown.txt", accessMaskExecute); errc != -fuse.EACCES {
+		t.Fatalf("Access(file, X_OK) returned %d, want %d", errc, -fuse.EACCES)
+	}
+	if errc := fs.Access("/unknown", accessMaskExecute); errc != 0 {
+		t.Fatalf("Access(folder, X_OK) returned %d, want 0", errc)
+	}
+}
+
 func TestGetStatUsesReadOnlyModesForKnownRemotePermissions(t *testing.T) {
 	fileInfo := fsNodeInfo{nodeType: nodeTypeFile, remotePermissions: "lr"}
 	fileStat := getStat(fileInfo, nil, 0, 0)

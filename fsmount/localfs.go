@@ -528,14 +528,6 @@ func (fs *LocalFs) Chown(path string, uid uint32, gid uint32) (errc int) {
 	return errc
 }
 
-// Access checks file access permissions.
-// The return value of -fuse.ENOSYS indicates the method is not supported.
-func (fs *LocalFs) Access(path string, mask uint32) int {
-	path = fs.fqPath(path)
-	fs.log.Trace("LocalFs: Access: path=%v, mask=%v", path, mask)
-	return -fuse.ENOSYS
-}
-
 // Flush flushes cached file data.
 // The return value of -fuse.ENOSYS indicates the method is not supported.
 func (fs *LocalFs) Flush(path string, fh uint64) int {

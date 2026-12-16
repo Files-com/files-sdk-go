@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -184,6 +185,30 @@ func TestLinuxMountKeepsTemporaryNamesOnTheStorageWhenTheyAreThere(t *testing.T)
 		names = append(names, entry.Name())
 	}
 	require.ElementsMatch(t, []string{"notes.txt~", "report~.final.docx"}, names)
+}
+
+func TestLinuxMountedFilesAreNotExecutable(t *testing.T) {
+	if os.Getenv("FILESCOMFS_TEST_MOUNT") != "1" {
+		t.Skip("set FILESCOMFS_TEST_MOUNT=1 with /dev/fuse available")
+	}
+	backend := directoryMountBackend{root: t.TempDir()}
+	require.NoError(t, os.WriteFile(filepath.Join(backend.root, "notes.txt"), []byte("notes"), 0600))
+	mount := t.TempDir()
+	host, err := Mount(MountParams{Config: &files_sdk.Config{Logger: lib.NullLogger{}}, ProviderBackend: backend, MountPoint: mount, TmpFsPath: privateTempDir(t), DiskCachePath: privateTempDir(t)})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.True(t, host.Unmount()) })
+	notes := filepath.Join(mount, "notes.txt")
+	require.ErrorIs(t, syscall.Access(notes, accessMaskExecute), syscall.EACCES)
+	require.NoError(t, syscall.Access(notes, accessMaskRead|accessMaskWrite))
+	require.NoError(t, syscall.Access(mount, accessMaskExecute))
+
+	// Checking a file kept on this computer doesn't turn off the checks for the
+	// files on the storage.
+	lock := filepath.Join(mount, ".~lock.notes.txt#")
+	require.NoError(t, os.WriteFile(lock, []byte("owner"), 0600))
+	require.NoError(t, syscall.Access(lock, accessMaskRead|accessMaskWrite))
+	require.ErrorIs(t, syscall.Access(lock, accessMaskExecute), syscall.EACCES)
+	require.ErrorIs(t, syscall.Access(notes, accessMaskExecute), syscall.EACCES)
 }
 
 // TestLinuxMountHelperProcess is the child process of
