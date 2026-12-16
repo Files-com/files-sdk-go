@@ -1309,6 +1309,12 @@ func (fs *RemoteFs) Utimens(path string, tmsp []fuse.Timespec) (errc int) {
 		return errc
 	}
 
+	// Create makes a file on this computer before anything is written to it,
+	// as touch does, so the storage doesn't have it yet.
+	if node.isUnmaterialized() {
+		return errc
+	}
+
 	err := fs.ops.TryWithLimit(context.Background(), lim.FuseOpOther, func(ctx context.Context) error {
 		_, err := fs.backend.update(files_sdk.FileUpdateParams{
 			Path:          remotePath,

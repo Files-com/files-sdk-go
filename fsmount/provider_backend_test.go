@@ -529,6 +529,41 @@ func TestRemoteFsProviderUtimensPreservesSubsecondPrecision(t *testing.T) {
 	}
 }
 
+func TestRemoteFsUtimensKeepsTheTimeOfAFileNotUploadedYet(t *testing.T) {
+	_, vfs, cacheStore := newTestRemoteFs(t)
+	defer vfs.destroy()
+
+	path := "/touched.txt"
+	requestedModTime := time.Date(2026, 6, 5, 9, 30, 0, 0, time.UTC)
+	provider := &testMtimeProviderBackend{
+		testProviderBackend: &testProviderBackend{},
+		mtimeFunc: func(_ context.Context, providerPath string, _ time.Time) (ProviderEntry, error) {
+			t.Fatalf("the storage was asked to change the time of %s, which it doesn't have", providerPath)
+			return ProviderEntry{}, nil
+		},
+	}
+	fs, err := newRemoteFs(MountParams{
+		Config:          &files_sdk.Config{},
+		ProviderBackend: provider,
+		TmpFsPath:       t.TempDir(),
+	}, vfs, &log.NoOpLogger{}, cacheStore)
+	if err != nil {
+		t.Fatalf("newRemoteFs failed: %v", err)
+	}
+	// What Create leaves for touch: a file on this computer, nothing written.
+	node := vfs.getOrCreate(path, nodeTypeFile)
+	node.markUnmaterialized()
+	node.extendTtl()
+
+	tmsp := []fuse.Timespec{fuse.NewTimespec(requestedModTime), fuse.NewTimespec(requestedModTime)}
+	if errc := fs.Utimens(path, tmsp); errc != 0 {
+		t.Fatalf("Utimens returned %d, want 0", errc)
+	}
+	if !node.info.modTime.Equal(requestedModTime) {
+		t.Fatalf("mtime = %v, want %v", node.info.modTime, requestedModTime)
+	}
+}
+
 func TestProviderRemoteBackendUpdateFallsBackToStatWithoutMtimeBackend(t *testing.T) {
 	requestedModTime := time.Date(2026, 6, 5, 9, 30, 0, 0, time.UTC)
 	existingModTime := requestedModTime.Add(-time.Hour)
