@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sync"
 	"time"
@@ -345,10 +346,26 @@ func ignoreDownloadJob(job *Job, downloadStatus *DownloadStatus) bool {
 	if reaches {
 		return true
 	}
-	return ignorePath(downloadStatus.RemotePath(), job.Ignore, job.Include)
+	return ignorePath(downloadFilterPath(job, downloadStatus), job.Ignore, job.Include)
 }
 
+// downloadFilterPath is the path the ignore and include patterns match: the
+// server path below the folder being downloaded, or the file's name when the
+// file is downloaded on its own.
+func downloadFilterPath(job *Job, downloadStatus *DownloadStatus) string {
+	if job.Type == directory.File {
+		return path.Base(downloadStatus.RemotePath())
+	}
+	return filepath.ToSlash(downloadStatus.destination.name)
+}
+
+// ignorePath reports whether the ignore and include patterns leave out the
+// file at path. The path is relative to the folder being transferred, as in a
+// .gitignore, so "." is that folder itself, which the patterns never leave out.
 func ignorePath(path string, ignored, included *gitignore.GitIgnore) bool {
+	if path == "." {
+		return false
+	}
 	// if the ignore matches, or the include doesn't match, we skip the file
 	if (ignored != nil && ignored.MatchesPath(path)) || (included != nil && !included.MatchesPath(path)) {
 		return true

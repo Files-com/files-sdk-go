@@ -14,6 +14,7 @@ type UploadStatus struct {
 	job           *Job
 	localPath     string
 	remotePath    string
+	filterPath    string
 	uploadedBytes int64
 	Sync          bool
 	NoOverwrite   bool

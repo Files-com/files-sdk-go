@@ -16,6 +16,7 @@ import (
 	"time"
 
 	files_sdk "github.com/Files-com/files-sdk-go/v3"
+	"github.com/Files-com/files-sdk-go/v3/directory"
 	"github.com/Files-com/files-sdk-go/v3/file/manager"
 	"github.com/Files-com/files-sdk-go/v3/file/status"
 	"github.com/Files-com/files-sdk-go/v3/ignore"
@@ -1314,6 +1315,7 @@ func TestDownload(t *testing.T) {
 func TestIgnoreDownload(t *testing.T) {
 	tests := []struct {
 		name           string
+		folder         string
 		path           string
 		ignorePattern  string
 		includePattern string
@@ -1342,6 +1344,34 @@ func TestIgnoreDownload(t *testing.T) {
 			includePattern: "*/excluded/*.pdf",
 			ignored:        false,
 		},
+		{
+			name:          "anchored ignore matches below the downloaded folder",
+			folder:        "projects/acme",
+			path:          "projects/acme/secrets/a.key",
+			ignorePattern: "/secrets/",
+			ignored:       true,
+		},
+		{
+			name:           "anchored include matches below the downloaded folder",
+			folder:         "projects/acme",
+			path:           "projects/acme/top.txt",
+			includePattern: "/top.txt",
+			ignored:        false,
+		},
+		{
+			name:          "ignore does not match folders above the downloaded folder",
+			folder:        "projects/acme",
+			path:          "projects/acme/report.pdf",
+			ignorePattern: "projects",
+			ignored:       false,
+		},
+		{
+			name:           "the downloaded folder itself is not filtered",
+			folder:         "projects/acme",
+			path:           "projects/acme",
+			includePattern: "*.pdf",
+			ignored:        false,
+		},
 	}
 
 	for _, tc := range tests {
@@ -1358,9 +1388,13 @@ func TestIgnoreDownload(t *testing.T) {
 					t.Error(err)
 				}
 			}
-			got := ignorePath(tc.path, ignored, included)
+			job := &Job{Type: directory.Dir, RemotePath: tc.folder, LocalPath: t.TempDir(), Ignore: ignored, Include: included}
+			destination, err := downloadDestination(job, files_sdk.File{Path: tc.path})
+			require.NoError(t, err)
+			downloadStatus := &DownloadStatus{remotePath: tc.path, destination: destination, localPath: destination.String()}
+			got := ignoreDownloadJob(job, downloadStatus)
 			if got != tc.ignored {
-				t.Errorf("ignorePath(%q, %q, %q) = %v, want %v", tc.path, tc.ignorePattern, tc.includePattern, got, tc.ignored)
+				t.Errorf("ignoreDownloadJob(%q in %q, %q, %q) = %v, want %v", tc.path, tc.folder, tc.ignorePattern, tc.includePattern, got, tc.ignored)
 			}
 		})
 	}

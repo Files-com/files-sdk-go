@@ -133,6 +133,7 @@ func uploader(parentCtx context.Context, c Uploader, params UploaderParams, opts
 				statusFile.error = err
 				job.Add(&statusFile)
 			} else {
+				statusFile.filterPath = filepath.Base(path)
 				statusFile.file = files_sdk.File{
 					DisplayName: filepath.Base(path),
 					Type:        "file",
@@ -182,6 +183,7 @@ func processDirectory(localPath string, params UploaderParams, job *Job, jobCtx 
 		if !ok {
 			continue
 		}
+		uploadStatus.filterPath = it.Resource().Path()
 
 		if it.Resource().Err() != nil {
 			uploadStatus.missingStat = true
@@ -514,12 +516,7 @@ func excludeFile(uploadStatus *UploadStatus, incrementalUpdates bool) bool {
 		uploadStatus.Job().UpdateStatus(status.Ignored, uploadStatus, nil)
 		return true
 	}
-	if uploadStatus.Job().Ignore.MatchesPath(uploadStatus.LocalPath()) {
-		uploadStatus.Job().UpdateStatus(status.Ignored, uploadStatus, nil)
-		return true
-	}
-
-	if uploadStatus.Job().Include != nil && !uploadStatus.Job().Include.MatchesPath(uploadStatus.LocalPath()) {
+	if ignorePath(uploadStatus.filterPath, uploadStatus.Job().Ignore, uploadStatus.Job().Include) {
 		uploadStatus.Job().UpdateStatus(status.Ignored, uploadStatus, nil)
 		return true
 	}

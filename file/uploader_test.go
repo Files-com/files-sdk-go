@@ -898,14 +898,20 @@ func Test_excludeFile(t *testing.T) {
 
 	t.Run("Ignore files", func(t *testing.T) {
 		job.Ignore, _ = ignore.New([]string{"*.css"}...)
-		uploadStatus.localPath = "main.css"
+		uploadStatus.filterPath = "main.css"
 		assert.True(excludeFile(uploadStatus, false))
 
-		uploadStatus.localPath = "main.php"
+		uploadStatus.filterPath = "main.php"
 		assert.False(excludeFile(uploadStatus, false))
 
 		job.Ignore, _ = ignore.New([]string{"*.css", "*.php"}...)
-		uploadStatus.localPath = "main.css"
+		uploadStatus.filterPath = "main.css"
+		assert.True(excludeFile(uploadStatus, false))
+
+		// Patterns are relative to the folder being uploaded, not to the local path.
+		job.Ignore, _ = ignore.New("/secrets/")
+		uploadStatus.localPath = filepath.Join("site", "secrets", "a.key")
+		uploadStatus.filterPath = "secrets/a.key"
 		assert.True(excludeFile(uploadStatus, false))
 	})
 
