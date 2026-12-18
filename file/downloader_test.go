@@ -606,6 +606,7 @@ expected 4194304 bytes sent 5242880 received`)
 		assert.Len(t, job.Statuses, 1)
 		require.NoError(t, job.Statuses[0].Err())
 		assert.Equal(t, status.Skipped, job.Statuses[0].Status())
+		assert.True(t, ToStatusFile(job.Statuses[0]).SourceAtDestination)
 	})
 
 	t.Run("sync does not exist locally", func(t *testing.T) {

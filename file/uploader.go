@@ -494,6 +494,7 @@ func buildDestination(path string, localFolderPath string, destinationRootPath s
 
 func excludeFile(uploadStatus *UploadStatus, incrementalUpdates bool) bool {
 	if _, ok := uploadStatus.Job().CompletedPaths[uploadStatus.LocalPath()]; ok {
+		uploadStatus.markSourceAtDestination()
 		uploadStatus.Job().UpdateStatus(status.Skipped, uploadStatus, nil)
 		return true
 	}
@@ -540,6 +541,7 @@ func excludeFile(uploadStatus *UploadStatus, incrementalUpdates bool) bool {
 		// local is not after server
 		if uploadStatus.File().Size == file.Size {
 			// Server version is the same or newer
+			uploadStatus.markSourceAtDestination()
 			uploadStatus.Job().UpdateStatus(status.Skipped, uploadStatus, nil)
 			uploadStatus.Job().Logger.Printf("sync %v size match", uploadStatus.RemotePath())
 			return true

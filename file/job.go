@@ -71,10 +71,12 @@ func ToStatusFile(f IFile) JobFile {
 	}
 	if us, ok := f.(*UploadStatus); ok {
 		jf.Finalizing, jf.FinalizationProgress, jf.FinalizingSince = us.finalization()
+		jf.SourceAtDestination = us.isSourceAtDestination()
 	}
 	if ds, ok := f.(*DownloadStatus); ok {
 		jf.TmpPath = ds.tmpDownloadPath()
 		jf.DownloadBinding = ds.downloadBinding()
+		jf.SourceAtDestination = ds.isSourceAtDestination()
 	}
 	return jf
 }

@@ -41,6 +41,7 @@ type DownloadStatus struct {
 	indexErr error
 	dryRun   bool
 	status.Changes
+	sourceAtDestination bool
 }
 
 var _ IFile = &DownloadStatus{}
@@ -88,6 +89,19 @@ func (d *DownloadStatus) setTmpDownloadPath(path string) {
 	d.Mutex.Lock()
 	defer d.Mutex.Unlock()
 	d.TmpPath = path
+}
+
+// markSourceAtDestination records that the file is skipped because it is already at the destination.
+func (d *DownloadStatus) markSourceAtDestination() {
+	d.Mutex.Lock()
+	defer d.Mutex.Unlock()
+	d.sourceAtDestination = true
+}
+
+func (d *DownloadStatus) isSourceAtDestination() bool {
+	d.Mutex.RLock()
+	defer d.Mutex.RUnlock()
+	return d.sourceAtDestination
 }
 
 func (d *DownloadStatus) SetStatus(s status.Status, err error) {

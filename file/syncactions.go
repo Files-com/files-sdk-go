@@ -88,14 +88,20 @@ func registerSyncAfterActions(job *Job, actions SyncAfterActions, dryRun bool, c
 		if job.Canceled.Called() {
 			return
 		}
+		if f.Status.Is(status.Skipped) && !f.SourceAtDestination {
+			return
+		}
 		actions.runFile(f, config, opts...)
 	}, status.Complete, status.Skipped)
 }
 
 // DeleteSource files after a sync
 //
-//	job.RegisterFileEvent(func(file status.File) {
-//			log, err := file.DeleteSource{Direction: f.Direction, Config: config}.Call(ctx, f)
+//	job.RegisterFileEvent(func(f file.JobFile) {
+//			if f.Status.Is(status.Skipped) && !f.SourceAtDestination {
+//				return
+//			}
+//			log, err := file.DeleteSource{Direction: f.Direction, Config: config}.Call(f)
 //	}, status.Complete, status.Skipped)
 type DeleteSource struct {
 	direction.Direction

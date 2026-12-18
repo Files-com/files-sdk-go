@@ -310,6 +310,7 @@ func enqueueDownload(ctx context.Context, job *Job, downloadStatus *DownloadStat
 		return
 	}
 	if _, ok := job.CompletedPaths[downloadStatus.LocalPath()]; ok {
+		downloadStatus.markSourceAtDestination()
 		job.UpdateStatus(status.Skipped, downloadStatus, nil)
 		job.fileAdmissionManager().Done()
 		signal <- downloadStatus
@@ -709,6 +710,7 @@ func prepareDownloadFolderItem(reportStatus *DownloadStatus) (fs.FileInfo, bool)
 		// server is not after local
 		if !os.IsNotExist(localStatErr) && remoteStat.Size() == localStat.Size() {
 			// Local version is the same or newer
+			reportStatus.markSourceAtDestination()
 			reportStatus.Job().UpdateStatus(status.Skipped, reportStatus, nil)
 			return nil, false
 		}

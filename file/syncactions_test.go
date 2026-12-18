@@ -90,31 +90,53 @@ func TestSyncAfterActionsRunWithCallerEventsReporter(t *testing.T) {
 }
 
 func TestRegisterSyncAfterActionsDeleteSource(t *testing.T) {
-	tmpDir := t.TempDir()
-	sourcePath := filepath.Join(tmpDir, "source.txt")
-	require.NoError(t, os.WriteFile(sourcePath, []byte("contents"), 0600))
+	tests := []struct {
+		name                string
+		fileStatus          status.Status
+		sourceAtDestination bool
+		deleted             bool
+	}{
+		{name: "complete", fileStatus: status.Complete, deleted: true},
+		{name: "skipped at destination", fileStatus: status.Skipped, sourceAtDestination: true, deleted: true},
+		{name: "skipped not at destination", fileStatus: status.Skipped},
+	}
 
-	job, fileStatus := syncAfterActionUploadJob(sourcePath)
-	logs := make([]status.Log, 0)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sourcePath := filepath.Join(t.TempDir(), "source.txt")
+			require.NoError(t, os.WriteFile(sourcePath, []byte("contents"), 0600))
 
-	registerSyncAfterActions(
-		job,
-		SyncAfterActions{
-			DeleteSourceFiles: true,
-			Log: func(log status.Log, err error) {
-				require.NoError(t, err)
-				logs = append(logs, log)
-			},
-		},
-		false,
-		files_sdk.Config{}.Init(),
-	)
+			job, fileStatus := syncAfterActionUploadJob(sourcePath)
+			if tt.sourceAtDestination {
+				fileStatus.markSourceAtDestination()
+			}
+			logs := make([]status.Log, 0)
 
-	job.UpdateStatus(status.Complete, fileStatus, nil)
+			registerSyncAfterActions(
+				job,
+				SyncAfterActions{
+					DeleteSourceFiles: true,
+					Log: func(log status.Log, err error) {
+						require.NoError(t, err)
+						logs = append(logs, log)
+					},
+				},
+				false,
+				files_sdk.Config{}.Init(),
+			)
 
-	assert.NoFileExists(t, sourcePath)
-	require.Len(t, logs, 1)
-	assert.Equal(t, "delete source", logs[0].Action)
+			job.UpdateStatus(tt.fileStatus, fileStatus, nil)
+
+			if !tt.deleted {
+				assert.FileExists(t, sourcePath)
+				assert.Empty(t, logs)
+				return
+			}
+			assert.NoFileExists(t, sourcePath)
+			require.Len(t, logs, 1)
+			assert.Equal(t, "delete source", logs[0].Action)
+		})
+	}
 }
 
 func TestRegisterSyncAfterActionsInvalidOptionsLogAndSkipActions(t *testing.T) {

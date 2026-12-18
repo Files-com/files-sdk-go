@@ -850,6 +850,7 @@ func Test_excludeFile(t *testing.T) {
 		}
 		uploadStatus.file.Size = 10
 		assert.True(excludeFile(uploadStatus, false))
+		assert.True(ToStatusFile(uploadStatus).SourceAtDestination)
 	})
 
 	t.Run("There is no server version", func(t *testing.T) {
@@ -937,6 +938,7 @@ func Test_excludeFile(t *testing.T) {
 					t.Logf("%v - destinationMtime: %v, sourceMtime: %v, diff: %v, sync: %v", t.Name(), args.destinationMtime.Format(time.RFC3339), args.sourceMtime.Format(time.RFC3339), diff, !skip)
 				}
 				assert.Equal(args.sync, !skip, "should it sync")
+				assert.False(ToStatusFile(uploadStatus).SourceAtDestination, "a file whose size differs is not at the destination")
 				return skip
 			}
 

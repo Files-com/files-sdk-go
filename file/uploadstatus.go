@@ -33,6 +33,7 @@ type UploadStatus struct {
 	finalizing           bool
 	finalizationProgress *int64
 	finalizingSince      time.Time
+	sourceAtDestination  bool
 }
 
 var _ IFile = &UploadStatus{}
@@ -179,4 +180,17 @@ func (u *UploadStatus) finalization() (bool, *int64, time.Time) {
 	u.Mutex.RLock()
 	defer u.Mutex.RUnlock()
 	return u.finalizing, u.finalizationProgress, u.finalizingSince
+}
+
+// markSourceAtDestination records that the file is skipped because it is already at the destination.
+func (u *UploadStatus) markSourceAtDestination() {
+	u.Mutex.Lock()
+	defer u.Mutex.Unlock()
+	u.sourceAtDestination = true
+}
+
+func (u *UploadStatus) isSourceAtDestination() bool {
+	u.Mutex.RLock()
+	defer u.Mutex.RUnlock()
+	return u.sourceAtDestination
 }

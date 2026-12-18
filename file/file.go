@@ -38,6 +38,10 @@ type JobFile struct {
 	FinalizationProgress *int64 `json:"-"`
 	// FinalizingSince is when Files.com first answered that it was still finishing the upload, while Finalizing.
 	FinalizingSince time.Time `json:"-"`
+	// SourceAtDestination reports that a Skipped file is already at the destination. Either the destination has a
+	// file at the same path with the same size, or an earlier run of this job completed the transfer. Sync source
+	// cleanup deletes or moves the source of a Skipped file only when this is set.
+	SourceAtDestination bool `json:"-"`
 }
 
 type MashableError struct {
