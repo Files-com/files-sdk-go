@@ -2,11 +2,13 @@ package file
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/ioutil"
 	"log"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -118,6 +120,72 @@ func TestRetryTransfers(t *testing.T) {
 				assert.Equal(endTime, job.FinishTime(), "does not change the original time")
 			})
 		})
+	})
+}
+
+// partsUploader fails each try of an upload after the server accepted the number of parts its script gives for that
+// try, the way an upload ends when the network keeps cutting its connections. A try past the script completes.
+type partsUploader struct {
+	MockUploader
+	mu     sync.Mutex
+	script []int
+	tries  int
+}
+
+func (u *partsUploader) UploadWithResume(...UploadOption) (UploadResumable, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	try := u.tries
+	u.tries++
+	if try >= len(u.script) {
+		return UploadResumable{}, nil
+	}
+	const partSize = 64
+	var parts Parts
+	for number := range u.script[try] {
+		parts = append(parts, NewPart(number+1, int64(number)*partSize, partSize, partSize, "", "", ""))
+	}
+	return UploadResumable{Parts: parts}, errors.New("connection reset by peer")
+}
+
+func TestRetryGoesOnWhileRetriesGetFurther(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		script   []int
+		tries    int
+		complete bool
+	}{
+		{name: "each retry gets more parts to the server", script: []int{1, 2, 3, 4, 5}, tries: 6, complete: true},
+		{name: "retries that get no more parts to the server", script: []int{1, 2, 2, 2, 2}, tries: 4},
+		{name: "retries that send again parts the server lost", script: []int{2, 1, 2, 2}, tries: 3},
+		{name: "retries that fail at once", script: []int{0, 0, 0}, tries: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			buildUploadTest(func(job *Job, _ *MockUploader) {
+				uploader := &partsUploader{script: test.script}
+				upload := job.Statuses[0].(*UploadStatus)
+				upload.Uploader = uploader
+				RetryByPolicy(context.Background(), job, RetryPolicy{Type: RetryUnfinished, RetryCount: 2, Backoff: -1}, false)
+				assert.Equal(t, test.tries, uploader.tries)
+				if test.complete {
+					assert.Equal(t, status.Complete, upload.Status())
+				} else {
+					assert.Equal(t, status.Errored, upload.Status())
+				}
+			}, status.Errored)
+		})
+	}
+}
+
+func TestRetryStopsADownloadThatFailsAtOnce(t *testing.T) {
+	buildDownloadTest(func(job *Job) {
+		download := job.Statuses[0].(*DownloadStatus)
+		download.indexErr = errors.New("listing failed")
+		var retries atomic.Int32
+		job.RegisterFileEvent(func(JobFile) { retries.Add(1) }, status.Retrying)
+		RetryByPolicy(context.Background(), job, RetryPolicy{Type: RetryUnfinished, RetryCount: 2, Backoff: -1}, false)
+		assert.Equal(t, int32(2), retries.Load())
+		assert.Equal(t, status.Errored, download.Status())
 	})
 }
 

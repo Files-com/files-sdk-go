@@ -11,7 +11,8 @@ import (
 )
 
 type RetryPolicy struct {
-	Type       RetryPolicyType
+	Type RetryPolicyType
+	// RetryCount is how many retries in a row may get the job no further before it stops retrying.
 	RetryCount int
 	Backoff    int
 }
@@ -40,7 +41,18 @@ func RetryByPolicy(ctx context.Context, job *Job, policy RetryPolicy, signalEven
 }
 
 func RetryByStatus(ctx context.Context, job *Job, signalEvents bool, policy RetryPolicy, s ...status.GetStatus) {
-	for i := range policy.RetryCount {
+	left, kept := unfinished(job, s...), keptBytes(job)
+	fewestLeft, mostKept := left, kept
+	for retriesWithoutProgress := 0; left > 0 && retriesWithoutProgress < policy.RetryCount && ctx.Err() == nil; {
+		if retriesWithoutProgress > 1 {
+			wait := policy.WaitSec(retriesWithoutProgress - 1)
+			job.Logger.Printf("retry: %v in a row without progress, backing off %v", retriesWithoutProgress, wait)
+			select {
+			case <-time.After(wait):
+			case <-ctx.Done():
+				return
+			}
+		}
 		switch job.Direction {
 		case direction.DownloadType:
 			retryDownload(ctx, job, signalEvents, s)
@@ -49,17 +61,36 @@ func RetryByStatus(ctx context.Context, job *Job, signalEvents bool, policy Retr
 		default:
 			panic("invalid direction")
 		}
-		if len(filesToRetry(job, s...)) > 0 && i+1 != policy.RetryCount {
-			job.Logger.Printf("retry (%v): backing off %v sec", i+1, policy.WaitSec(i))
-			select {
-			case <-time.After(policy.WaitSec(i)):
-			case <-ctx.Done():
-				return
-			}
+		left, kept = unfinished(job, s...), keptBytes(job)
+		if left < fewestLeft || kept > mostKept {
+			retriesWithoutProgress = 0
 		} else {
-			return
+			retriesWithoutProgress++
+		}
+		fewestLeft, mostKept = min(fewestLeft, left), max(mostKept, kept)
+	}
+}
+
+func unfinished(job *Job, s ...status.GetStatus) (count int) {
+	for _, file := range filesToRetry(job, s...) {
+		if !file.Status().Is(status.Complete, status.FolderCreated) {
+			count++
 		}
 	}
+	return count
+}
+
+func keptBytes(job *Job) (kept int64) {
+	job.statusesMutex.RLock()
+	defer job.statusesMutex.RUnlock()
+	for _, file := range job.Statuses {
+		if file.Status().Is(status.Complete) {
+			kept += file.Size()
+		} else if upload, ok := file.(checkpointResumableProvider); ok {
+			kept += upload.CheckpointResumable().Parts.SuccessfulBytes()
+		}
+	}
+	return kept
 }
 
 func filesToRetry(job *Job, s ...status.GetStatus) []IFile {
