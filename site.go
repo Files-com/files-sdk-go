@@ -178,6 +178,8 @@ type Site struct {
 	DomainLetsencryptChain string `json:"domain_letsencrypt_chain,omitempty" path:"domain_letsencrypt_chain,omitempty" url:"domain_letsencrypt_chain,omitempty"`
 	// Main email for this site.
 	Email string `json:"email,omitempty" path:"email,omitempty" url:"email,omitempty"`
+	// Allow the legacy ExaVault v1.2 and v2.0 APIs across all Workspaces. Only Files.com can enable them. Site Administrators can disable them permanently; once disabled, nobody can re-enable them. New sites default to disabled.
+	ExavaultApiAvailable *bool `json:"exavault_api_available,omitempty" path:"exavault_api_available,omitempty" url:"exavault_api_available,omitempty"`
 	// Are FedRAMP security restrictions enabled for this site?
 	Fedramp *bool `json:"fedramp,omitempty" path:"fedramp,omitempty" url:"fedramp,omitempty"`
 	// Allow other Files.com sites to use this site's API keys for native Files.com Remote Server connections? Defaults to true and applies to all keys and workspaces on this site. When false, new pairings and access through existing connections are rejected without revoking keys or deleting connections. Re-enabling permits access again with usable keys. Does not disable this site's connections to other sites, ordinary API access, or Connected Sites.
@@ -652,6 +654,8 @@ type SiteUpdateParams struct {
 	UsersCanCreateSshKeys *bool `url:"users_can_create_ssh_keys,omitempty" json:"users_can_create_ssh_keys,omitempty" path:"users_can_create_ssh_keys"`
 	// Show log in link in user notifications?
 	ShowUserNotificationsLogInLink *bool `url:"show_user_notifications_log_in_link,omitempty" json:"show_user_notifications_log_in_link,omitempty" path:"show_user_notifications_log_in_link"`
+	// Allow the legacy ExaVault v1.2 and v2.0 APIs across all Workspaces. Only Files.com can enable them. Site Administrators can disable them permanently; once disabled, nobody can re-enable them. New sites default to disabled.
+	ExavaultApiAvailable *bool `url:"exavault_api_available,omitempty" json:"exavault_api_available,omitempty" path:"exavault_api_available"`
 	// Sftp Host Key Type.
 	SftpHostKeyType string `url:"sftp_host_key_type,omitempty" json:"sftp_host_key_type,omitempty" path:"sftp_host_key_type"`
 	// Id of the currently selected custom SFTP Host Key.

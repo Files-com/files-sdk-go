@@ -227,6 +227,7 @@ Parameters, `files_sdk.SiteUpdateParams`:
 | `UsersCanCreateApiKeys` | `*bool` | `users_can_create_api_keys` | no | Allow users to create their own API keys? |
 | `UsersCanCreateSshKeys` | `*bool` | `users_can_create_ssh_keys` | no | Allow users to create their own SSH keys? |
 | `ShowUserNotificationsLogInLink` | `*bool` | `show_user_notifications_log_in_link` | no | Show log in link in user notifications? |
+| `ExavaultApiAvailable` | `*bool` | `exavault_api_available` | no | Allow the legacy ExaVault v1.2 and v2.0 APIs across all Workspaces. Only Files.com can enable them. Site Administrators can disable them permanently; once disabled, nobody can re-enable them. New sites default to disabled. |
 | `SftpHostKeyType` | `string` | `sftp_host_key_type` | no | Sftp Host Key Type |
 | `ActiveSftpHostKeyId` | `int64` | `active_sftp_host_key_id` | no | Id of the currently selected custom SFTP Host Key |
 | `ActiveSftpHostKeyIds` | `[]int64` | `active_sftp_host_key_ids` | no | Ids of the selected custom SFTP Host Keys |
@@ -410,6 +411,7 @@ fmt.Println(result)
 | `DomainHstsHeader` | `*bool` | `domain_hsts_header` | Send HSTS (HTTP Strict Transport Security) header when visitors access the site via a custom domain? |
 | `DomainLetsencryptChain` | `string` | `domain_letsencrypt_chain` | Letsencrypt chain to use when registering SSL Certificate for domain. No longer used as of 2026. |
 | `Email` | `string` | `email` | Main email for this site |
+| `ExavaultApiAvailable` | `*bool` | `exavault_api_available` | Allow the legacy ExaVault v1.2 and v2.0 APIs across all Workspaces. Only Files.com can enable them. Site Administrators can disable them permanently; once disabled, nobody can re-enable them. New sites default to disabled. |
 | `Fedramp` | `*bool` | `fedramp` | Are FedRAMP security restrictions enabled for this site? |
 | `FilesComRemoteServerEnabled` | `*bool` | `files_com_remote_server_enabled` | Allow other Files.com sites to use this site's API keys for native Files.com Remote Server connections? Defaults to true and applies to all keys and workspaces on this site. When false, new pairings and access through existing connections are rejected without revoking keys or deleting connections. Re-enabling permits access again with usable keys. Does not disable this site's connections to other sites, ordinary API access, or Connected Sites. |
 | `FtpEnabled` | `*bool` | `ftp_enabled` | Is FTP enabled? |
