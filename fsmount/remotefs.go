@@ -3267,6 +3267,11 @@ func (fs *RemoteFs) handleErrorMessage(path string, err error, message string) i
 		fs.log.Error("%v (%v): %s", remotePath, localPath, message)
 
 		class, errc := classifyMountError(err)
+		if class == "unknown" && fs.offline != nil && fs.offline.unreachable() {
+			// Windows then says the drive's location can't be reached, instead
+			// of blaming a device.
+			class, errc = "unreachable", -fuse.EHOSTUNREACH
+		}
 		if class == "not_authenticated" {
 			fs.events.Publish(events.AuthenticationFailedEvent{
 				Reason: err.Error(),

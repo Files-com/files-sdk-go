@@ -30,6 +30,14 @@ type AuthenticationFailedEvent struct {
 
 func (e AuthenticationFailedEvent) isMountEvent() {}
 
+// StorageReachabilityEvent reports that a mount's storage stopped answering,
+// or answers again.
+type StorageReachabilityEvent struct {
+	Reachable bool
+}
+
+func (e StorageReachabilityEvent) isMountEvent() {}
+
 // TransferDirection identifies whether mounted folder file content is moving
 // to or from Files.com.
 type TransferDirection string

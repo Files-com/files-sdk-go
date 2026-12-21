@@ -19,6 +19,7 @@ import (
 	"time"
 
 	files_sdk "github.com/Files-com/files-sdk-go/v3"
+	"github.com/Files-com/files-sdk-go/v3/fsmount/events"
 	"github.com/Files-com/files-sdk-go/v3/fsmount/internal/cache/disk"
 	"github.com/Files-com/files-sdk-go/v3/fsmount/internal/shell"
 )
@@ -591,12 +592,34 @@ func (k *offlineKeeper) checkReachable() {
 
 func (k *offlineKeeper) markUnreachable() {
 	k.mu.Lock()
-	if !k.wasUnreachable {
+	was := k.wasUnreachable
+	if !was {
 		k.fs.log.Info("offline: the storage can't be reached, kept files are shown from this computer")
 	}
 	k.unreachableUntil = time.Now().Add(offlineUnreachableWindow)
 	k.wasUnreachable = true
 	k.mu.Unlock()
+	if !was {
+		k.fs.events.Publish(events.StorageReachabilityEvent{Reachable: false})
+		go k.checkUntilReachable()
+	}
+}
+
+// checkUntilReachable asks the storage again until it answers, so the mount
+// reports that it works again without waiting for something to open it.
+func (k *offlineKeeper) checkUntilReachable() {
+	ticker := time.NewTicker(offlineUnreachableWindow)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-k.done:
+			return
+		case <-ticker.C:
+		}
+		if !k.unreachable() {
+			return
+		}
+	}
 }
 
 func (k *offlineKeeper) markReachable() {
@@ -611,6 +634,7 @@ func (k *offlineKeeper) markReachable() {
 	if !was {
 		return
 	}
+	k.fs.events.Publish(events.StorageReachabilityEvent{Reachable: true})
 	if k.fs.pending != nil {
 		// Saves made meanwhile go up now.
 		k.fs.pending.kick()

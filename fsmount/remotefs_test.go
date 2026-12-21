@@ -86,6 +86,7 @@ func newTestRemoteFs(t testing.TB) (*RemoteFs, *virtualfs, cacheStore) {
 		rangePathMutexes: fssync.NewPathRWMutex(),
 		loadDirMutexes:   fssync.NewPathMutex(),
 		backend:          &fakeRemoteBackend{},
+		events:           &events.NoOpEventPublisher{},
 		ops: lim.NewFuseOpLimiter(map[lim.FuseOpType]int64{
 			lim.FuseOpDownload: downloadOpLimit,
 			lim.FuseOpUpload:   uploadOpLimit,

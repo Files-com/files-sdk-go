@@ -13,6 +13,7 @@ import (
 	iofs "io/fs"
 	"net/http"
 	path_lib "path"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	files_sdk "github.com/Files-com/files-sdk-go/v3"
+	"github.com/Files-com/files-sdk-go/v3/fsmount/events"
 	"github.com/Files-com/files-sdk-go/v3/fsmount/internal/cache"
 	"github.com/winfsp/cgofuse/fuse"
 )
@@ -449,6 +451,40 @@ func TestOfflineShowsKeptFoldersWithoutTheStorage(t *testing.T) {
 
 	if got := readMountFile(t, fs, "/docs/sub/b.txt"); got != "bravo" {
 		t.Fatalf("kept file reads %q without the storage, want bravo", got)
+	}
+}
+
+func TestOfflineReportsWhenTheStorageStopsAndStartsAnswering(t *testing.T) {
+	storage, fs := keptDocs(t)
+	published := &captureEventPublisher{}
+	fs.events = published
+	storage.setDown(true)
+	if _, err := fs.listDirOrSaved("/docs"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.listDirOrSaved("/docs"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Windows then says the drive's location can't be reached.
+	if errc := fs.handleError("/other", errStorageUnreachable); errc != -fuse.EHOSTUNREACH {
+		t.Fatalf("a call made without the storage fails with %v, want EHOSTUNREACH", formatFuseErrno(errc))
+	}
+
+	storage.setDown(false)
+	fs.offline.mu.Lock()
+	fs.offline.unreachableUntil = time.Now().Add(-time.Second)
+	fs.offline.mu.Unlock()
+	fs.offline.checkReachable()
+
+	published.mu.Lock()
+	defer published.mu.Unlock()
+	want := []events.MountEvent{
+		events.StorageReachabilityEvent{Reachable: false},
+		events.StorageReachabilityEvent{Reachable: true},
+	}
+	if !reflect.DeepEqual(published.events, want) {
+		t.Fatalf("published %v, want %v", published.events, want)
 	}
 }
 
