@@ -135,8 +135,7 @@ type RemoteFs struct {
 
 	ops *lim.FuseOpLimiter
 
-	webSyncTicker *time.Ticker
-	stopCh        chan struct{}
+	cancelWebSync context.CancelFunc
 	wg            sync.WaitGroup
 }
 
@@ -3744,24 +3743,21 @@ func (fs *RemoteFs) listDirContext(listCtx context.Context, path string) (childP
 // startWebSyncWatcher starts a periodic watcher that notifies all cached directories
 // to catch changes made via the web interface. This triggers Windows Explorer to refresh.
 func (fs *RemoteFs) startWebSyncWatcher(interval time.Duration) {
-	if runtime.GOOS != "windows" {
-		return
-	}
-	if fs.webSyncTicker != nil {
+	if fs.cancelWebSync != nil {
 		return
 	}
 
-	fs.webSyncTicker = time.NewTicker(interval)
-	if fs.stopCh == nil {
-		fs.stopCh = make(chan struct{})
-	}
+	ctx, cancel := context.WithCancel(context.Background())
+	fs.cancelWebSync = cancel
 	fs.wg.Add(1)
 
 	go func() {
 		defer fs.wg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
 		for {
 			select {
-			case <-fs.webSyncTicker.C:
+			case <-ticker.C:
 				if fs.vfs != nil {
 					var dirs []string
 					if fs.vfs.handles != nil {
@@ -3778,7 +3774,7 @@ func (fs *RemoteFs) startWebSyncWatcher(interval time.Duration) {
 						}
 					}
 				}
-			case <-fs.stopCh:
+			case <-ctx.Done():
 				return
 			}
 		}
@@ -3787,16 +3783,9 @@ func (fs *RemoteFs) startWebSyncWatcher(interval time.Duration) {
 
 // stopWebSync stops the web sync watcher and related goroutines.
 func (fs *RemoteFs) stopWebSync() {
-	if fs.stopCh != nil {
-		close(fs.stopCh)
-		fs.stopCh = nil
+	if fs.cancelWebSync != nil {
+		fs.cancelWebSync()
 	}
-
-	if fs.webSyncTicker != nil {
-		fs.webSyncTicker.Stop()
-		fs.webSyncTicker = nil
-	}
-
 	fs.wg.Wait()
 }
 

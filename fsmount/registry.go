@@ -8,7 +8,6 @@ import (
 	"sync"
 
 	"github.com/Files-com/files-sdk-go/v3/lib"
-	"github.com/winfsp/cgofuse/fuse"
 )
 
 var (
@@ -60,10 +59,10 @@ func (reg *mountRegistry) remove(mountPoint string) {
 	delete(reg.hosts, mountPoint)
 }
 
-// Host wraps a fuse.FileSystemHost and Filescomfs so unmount and notify calls can
+// Host wraps a fileSystemHost and Filescomfs so unmount and notify calls can
 // consistently clean up mount resources.
 type Host struct {
-	fuseHost *fuse.FileSystemHost
+	fuseHost *fileSystemHost
 	fs       *Filescomfs
 }
 

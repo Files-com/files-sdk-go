@@ -3,6 +3,7 @@
 package fsmount
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"os"
@@ -16,11 +17,10 @@ import (
 
 // OpenHandles tracks currently-open FUSE file handles and allocates fresh IDs.
 type OpenHandles struct {
-	mu         sync.RWMutex
-	entries    map[uint64]*fileHandle
-	ticker     *time.Ticker
-	stopTicker chan struct{}
-	log        lib.LeveledLogger
+	mu          sync.RWMutex
+	entries     map[uint64]*fileHandle
+	stopSweeper context.CancelFunc
+	log         lib.LeveledLogger
 }
 
 const (
@@ -49,11 +49,13 @@ var (
 
 // NewOpenHandles initializes a new OpenHandles instance.
 func NewOpenHandles(logger lib.LeveledLogger) *OpenHandles {
+	ctx, cancel := context.WithCancel(context.Background())
 	oh := &OpenHandles{
-		entries: make(map[uint64]*fileHandle),
-		log:     logger,
+		entries:     make(map[uint64]*fileHandle),
+		stopSweeper: cancel,
+		log:         logger,
 	}
-	go oh.startUploadSweeper()
+	go oh.runUploadSweeper(ctx)
 	return oh
 }
 
@@ -163,7 +165,8 @@ func (h *OpenHandles) ExtendOpenHandleTtls() {
 }
 
 func (h *OpenHandles) Close() {
-	h.stopUploadSweeper()
+	h.log.Debug("Stopping upload sweeper")
+	h.stopSweeper()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for id, fh := range h.entries {
@@ -180,29 +183,17 @@ func (h *OpenHandles) Close() {
 	}
 }
 
-func (h *OpenHandles) stopUploadSweeper() {
-	h.log.Debug("Stopping upload sweeper")
-	if h.stopTicker != nil {
-		close(h.stopTicker)
-		h.stopTicker = nil
-	}
-	if h.ticker != nil {
-		h.ticker.Stop()
-		h.ticker = nil
-	}
-}
-
-// startUploadSweeper periodically checks for uploads that have been idle
-// for too long and cancels them.
-func (h *OpenHandles) startUploadSweeper() {
-	h.stopTicker = make(chan struct{})
-	h.ticker = time.NewTicker(sweepInterval)
+// runUploadSweeper periodically checks for uploads that have been idle
+// for too long and cancels them. It runs until ctx is cancelled.
+func (h *OpenHandles) runUploadSweeper(ctx context.Context) {
+	ticker := time.NewTicker(sweepInterval)
+	defer ticker.Stop()
 	for {
 		select {
-		case <-h.stopTicker:
+		case <-ctx.Done():
 			h.log.Debug("Upload sweeper stopped")
 			return
-		case <-h.ticker.C:
+		case <-ticker.C:
 			h.cancelIdleUploads()
 		}
 	}

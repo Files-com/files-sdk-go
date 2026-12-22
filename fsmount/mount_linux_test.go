@@ -230,6 +230,18 @@ func TestLinuxMountIsRemovedWhenProcessIsKilled(t *testing.T) {
 	}
 	skipWithoutAutoUnmount(t)
 	mount := t.TempDir()
+	child := startMountProcess(t, mount)
+
+	// SIGKILL gives the process no chance to unmount.
+	require.NoError(t, child.Kill())
+
+	require.Eventually(t, func() bool { return !isMountPoint(t, mount) }, 10*time.Second, 50*time.Millisecond)
+	_, err := os.ReadDir(mount)
+	require.NoError(t, err)
+}
+
+// startMountProcess starts a process that mounts at mount, and waits for the mount.
+func startMountProcess(t *testing.T, mount string) *os.Process {
 	testBinary, err := os.Executable()
 	require.NoError(t, err)
 	child := exec.Command(testBinary, "-test.run=^TestLinuxMountHelperProcess$")
@@ -240,14 +252,7 @@ func TestLinuxMountIsRemovedWhenProcessIsKilled(t *testing.T) {
 		_ = child.Wait()
 	})
 	require.Eventually(t, func() bool { return isMountPoint(t, mount) }, 10*time.Second, 50*time.Millisecond)
-
-	// SIGKILL gives the process no chance to unmount.
-	require.NoError(t, child.Process.Kill())
-	_ = child.Wait()
-
-	require.Eventually(t, func() bool { return !isMountPoint(t, mount) }, 10*time.Second, 50*time.Millisecond)
-	_, err = os.ReadDir(mount)
-	require.NoError(t, err)
+	return child.Process
 }
 
 // fusermount3 before 3.15 checks a dead mount point as root, which FUSE denies

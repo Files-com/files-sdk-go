@@ -23,7 +23,6 @@ import (
 	"github.com/Files-com/files-sdk-go/v3/ignore"
 	"github.com/Files-com/files-sdk-go/v3/lib"
 	"github.com/Files-com/files-sdk-go/v3/lib/privatefile"
-	"github.com/winfsp/cgofuse/fuse"
 
 	"github.com/Files-com/files-sdk-go/v3/fsmount/internal/log"
 	gogitignore "github.com/sabhiram/go-gitignore"
@@ -268,7 +267,7 @@ func Mount(params MountParams) (*Host, error) {
 	}
 
 	// Create the file system host and mount it
-	fuseHost := fuse.NewFileSystemHost(fs)
+	fuseHost := newFileSystemHost(fs, params)
 	fuseHost.SetCapReaddirPlus(true)
 
 	mountErr := make(chan error, 1)
@@ -336,7 +335,7 @@ func Mount(params MountParams) (*Host, error) {
 	return host, nil
 }
 
-func abortMountStartup(fuseHost *fuse.FileSystemHost, fs *Filescomfs, mountErr <-chan error) {
+func abortMountStartup(fuseHost *fileSystemHost, fs *Filescomfs, mountErr <-chan error) {
 	fuseHost.Unmount()
 	if waitForMountExit(mountErr, mountAbortWaitTimeout) {
 		fs.log.Debug("Aborted file system mount startup at %s", fs.mountPoint)
@@ -360,7 +359,7 @@ func waitForMountExit(mountErr <-chan error, timeout time.Duration) bool {
 	}
 }
 
-func destroyAfterMountExit(fuseHost *fuse.FileSystemHost, fs *Filescomfs, mountErr <-chan error) {
+func destroyAfterMountExit(fuseHost *fileSystemHost, fs *Filescomfs, mountErr <-chan error) {
 	select {
 	case <-mountErr:
 	case <-fs.mountReady:

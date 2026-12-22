@@ -151,3 +151,10 @@ func TestRemoteRefreshDoesNotForgetNamesAfterPartialListing(t *testing.T) {
 		t.Fatalf("previously cached file lost after failed listing: %d", errc)
 	}
 }
+
+func TestStopWebSyncRightAfterStart(t *testing.T) {
+	fs, vfs, _ := newTestRemoteFs(t)
+	defer vfs.destroy()
+	fs.startWebSyncWatcher(webSyncInterval)
+	fs.stopWebSync()
+}

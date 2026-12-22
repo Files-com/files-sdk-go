@@ -69,7 +69,7 @@ func newTestRemoteFs(t testing.TB) (*RemoteFs, *virtualfs, cacheStore) {
 
 	vfs := &virtualfs{
 		nodes:         make(map[string]*fsNode),
-		handles:       &OpenHandles{entries: make(map[uint64]*fileHandle), log: &log.NoOpLogger{}},
+		handles:       NewOpenHandles(&log.NoOpLogger{}),
 		LeveledLogger: &log.NoOpLogger{},
 		cacheTTL:      DefaultCacheTTL,
 	}
@@ -507,7 +507,7 @@ func newTestFilescomfs(t *testing.T) (*Filescomfs, *RemoteFs, *LocalFs, *virtual
 
 	vfs := &virtualfs{
 		nodes:         make(map[string]*fsNode),
-		handles:       &OpenHandles{entries: make(map[uint64]*fileHandle), log: &log.NoOpLogger{}},
+		handles:       NewOpenHandles(&log.NoOpLogger{}),
 		LeveledLogger: &log.NoOpLogger{},
 		cacheTTL:      DefaultCacheTTL,
 	}
