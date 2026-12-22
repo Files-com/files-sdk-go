@@ -332,7 +332,7 @@ type Site struct {
 	SitePublicFooter string `json:"site_public_footer,omitempty" path:"site_public_footer,omitempty" url:"site_public_footer,omitempty"`
 	// Custom site header text for public pages.
 	SitePublicHeader string `json:"site_public_header,omitempty" path:"site_public_header,omitempty" url:"site_public_header,omitempty"`
-	// SMTP server hostname or IP.
+	// SMTP server hostname or IP. Changing this clears the saved password unless smtp_password is provided with the change.
 	SmtpAddress string `json:"smtp_address,omitempty" path:"smtp_address,omitempty" url:"smtp_address,omitempty"`
 	// SMTP server authentication type.
 	SmtpAuthentication string `json:"smtp_authentication,omitempty" path:"smtp_authentication,omitempty" url:"smtp_authentication,omitempty"`
@@ -736,7 +736,7 @@ type SiteUpdateParams struct {
 	UseDedicatedIpsForSmtp *bool `url:"use_dedicated_ips_for_smtp,omitempty" json:"use_dedicated_ips_for_smtp,omitempty" path:"use_dedicated_ips_for_smtp"`
 	// Custom footer text for system-generated emails (as Markdown). Supports standard strftime date/time patterns like %Y (4-digit year), %m (month), %d (day).
 	EmailFooterCustomText string `url:"email_footer_custom_text,omitempty" json:"email_footer_custom_text,omitempty" path:"email_footer_custom_text"`
-	// SMTP server hostname or IP.
+	// SMTP server hostname or IP. Changing this clears the saved password unless smtp_password is provided with the change.
 	SmtpAddress string `url:"smtp_address,omitempty" json:"smtp_address,omitempty" path:"smtp_address"`
 	// SMTP server authentication type.
 	SmtpAuthentication string `url:"smtp_authentication,omitempty" json:"smtp_authentication,omitempty" path:"smtp_authentication"`
@@ -791,7 +791,7 @@ type SiteUpdateParams struct {
 	Disable2faWithDelay *bool `url:"disable_2fa_with_delay,omitempty" json:"disable_2fa_with_delay,omitempty" path:"disable_2fa_with_delay"`
 	// If true, and if changing the site subdomain, then create a redirect from the previous Files.com subdomain to the new Files.com subdomain.
 	RedirectOldSubdomain *bool `url:"redirect_old_subdomain,omitempty" json:"redirect_old_subdomain,omitempty" path:"redirect_old_subdomain"`
-	// Password for SMTP server.
+	// Password for SMTP server. Required when changing smtp_address if SMTP authentication is enabled.
 	SmtpPassword string `url:"smtp_password,omitempty" json:"smtp_password,omitempty" path:"smtp_password"`
 }
 

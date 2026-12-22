@@ -12,7 +12,7 @@ type Partner struct {
 	AllowBypassing2faPolicies *bool `json:"allow_bypassing_2fa_policies,omitempty" path:"allow_bypassing_2fa_policies,omitempty" url:"allow_bypassing_2fa_policies,omitempty"`
 	// A list of allowed IPs for this Partner. Newline delimited. Partner User IP access is allowed when the IP matches the Partner, User, or Site allowed IP lists.
 	AllowedIps string `json:"allowed_ips,omitempty" path:"allowed_ips,omitempty" url:"allowed_ips,omitempty"`
-	// Allow Partner Admins to change or reset credentials for users belonging to this Partner.
+	// Allow Partner Admins to change usernames and email addresses, and change or reset credentials, for users belonging to this Partner.
 	AllowCredentialChanges *bool `json:"allow_credential_changes,omitempty" path:"allow_credential_changes,omitempty" url:"allow_credential_changes,omitempty"`
 	// Allow Partner Admins to provide GPG keys.
 	AllowProvidingGpgKeys *bool `json:"allow_providing_gpg_keys,omitempty" path:"allow_providing_gpg_keys,omitempty" url:"allow_providing_gpg_keys,omitempty"`
@@ -104,7 +104,7 @@ type PartnerCreateParams struct {
 	AllowedIps string `url:"allowed_ips,omitempty" json:"allowed_ips,omitempty" path:"allowed_ips"`
 	// Allow Partner Admins to change Two-Factor Authentication requirements for Partner Users.
 	AllowBypassing2faPolicies *bool `url:"allow_bypassing_2fa_policies,omitempty" json:"allow_bypassing_2fa_policies,omitempty" path:"allow_bypassing_2fa_policies"`
-	// Allow Partner Admins to change or reset credentials for users belonging to this Partner.
+	// Allow Partner Admins to change usernames and email addresses, and change or reset credentials, for users belonging to this Partner.
 	AllowCredentialChanges *bool `url:"allow_credential_changes,omitempty" json:"allow_credential_changes,omitempty" path:"allow_credential_changes"`
 	// Allow Partner Admins to provide GPG keys.
 	AllowProvidingGpgKeys *bool `url:"allow_providing_gpg_keys,omitempty" json:"allow_providing_gpg_keys,omitempty" path:"allow_providing_gpg_keys"`
@@ -144,7 +144,7 @@ type PartnerUpdateParams struct {
 	AllowedIps string `url:"allowed_ips,omitempty" json:"allowed_ips,omitempty" path:"allowed_ips"`
 	// Allow Partner Admins to change Two-Factor Authentication requirements for Partner Users.
 	AllowBypassing2faPolicies *bool `url:"allow_bypassing_2fa_policies,omitempty" json:"allow_bypassing_2fa_policies,omitempty" path:"allow_bypassing_2fa_policies"`
-	// Allow Partner Admins to change or reset credentials for users belonging to this Partner.
+	// Allow Partner Admins to change usernames and email addresses, and change or reset credentials, for users belonging to this Partner.
 	AllowCredentialChanges *bool `url:"allow_credential_changes,omitempty" json:"allow_credential_changes,omitempty" path:"allow_credential_changes"`
 	// Allow Partner Admins to provide GPG keys.
 	AllowProvidingGpgKeys *bool `url:"allow_providing_gpg_keys,omitempty" json:"allow_providing_gpg_keys,omitempty" path:"allow_providing_gpg_keys"`

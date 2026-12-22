@@ -268,7 +268,7 @@ Parameters, `files_sdk.SiteUpdateParams`:
 | `LoginHelpText` | `string` | `login_help_text` | no | Login help text |
 | `UseDedicatedIpsForSmtp` | `*bool` | `use_dedicated_ips_for_smtp` | no | If using custom SMTP, should we use dedicated IPs to deliver emails? |
 | `EmailFooterCustomText` | `string` | `email_footer_custom_text` | no | Custom footer text for system-generated emails (as Markdown). Supports standard strftime date/time patterns like %Y (4-digit year), %m (month), %d (day). |
-| `SmtpAddress` | `string` | `smtp_address` | no | SMTP server hostname or IP |
+| `SmtpAddress` | `string` | `smtp_address` | no | SMTP server hostname or IP. Changing this clears the saved password unless smtp_password is provided with the change. |
 | `SmtpAuthentication` | `string` | `smtp_authentication` | no | SMTP server authentication type |
 | `SmtpFrom` | `string` | `smtp_from` | no | From address to use when mailing through custom SMTP |
 | `SmtpUsername` | `string` | `smtp_username` | no | SMTP server username |
@@ -299,7 +299,7 @@ Parameters, `files_sdk.SiteUpdateParams`:
 | `LoginPageBackgroundImageDelete` | `*bool` | `login_page_background_image_delete` | no | If true, will delete the file stored in login_page_background_image |
 | `Disable2faWithDelay` | `*bool` | `disable_2fa_with_delay` | no | If set to true, we will begin the process of disabling 2FA on this site. |
 | `RedirectOldSubdomain` | `*bool` | `redirect_old_subdomain` | no | If true, and if changing the site subdomain, then create a redirect from the previous Files.com subdomain to the new Files.com subdomain. |
-| `SmtpPassword` | `string` | `smtp_password` | no | Password for SMTP server. |
+| `SmtpPassword` | `string` | `smtp_password` | no | Password for SMTP server. Required when changing smtp_address if SMTP authentication is enabled. |
 
 Example:
 
@@ -488,7 +488,7 @@ fmt.Println(result)
 | `SiteHeader` | `string` | `site_header` | Custom site header text for authenticated pages |
 | `SitePublicFooter` | `string` | `site_public_footer` | Custom site footer text for public pages |
 | `SitePublicHeader` | `string` | `site_public_header` | Custom site header text for public pages |
-| `SmtpAddress` | `string` | `smtp_address` | SMTP server hostname or IP |
+| `SmtpAddress` | `string` | `smtp_address` | SMTP server hostname or IP. Changing this clears the saved password unless smtp_password is provided with the change. |
 | `SmtpAuthentication` | `string` | `smtp_authentication` | SMTP server authentication type |
 | `SmtpFrom` | `string` | `smtp_from` | From address to use when mailing through custom SMTP |
 | `SmtpPort` | `int64` | `smtp_port` | SMTP server port |
