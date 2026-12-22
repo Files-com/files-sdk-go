@@ -49,6 +49,8 @@ type offlineStorage struct {
 	downloadGate map[string]*offlineGate
 	// How many times each folder was listed.
 	listed map[string]int
+	// provider, when set, is the mount's direct provider backend over it.
+	provider ProviderBackend
 }
 
 type offlinePause struct {
@@ -855,13 +857,16 @@ func TestOfflineFolderRenamedAndRenamedBackKeepsItsFiles(t *testing.T) {
 	}
 	waitForStates(t, fs, map[string]OfflineState{"/docs/sub/b.txt": OfflineKept})
 	resume()
-	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
 		if !cachedOnDisk(fs, "/docs/sub/b.txt") {
 			t.Fatal("renaming the folder back lost the copy kept under its first name")
 		}
 	}
 }
 
+// cachedOnDisk opens the file, and Windows can't delete an open file. Wait before
+// checking on a deletion that has just started, or the check makes it fail.
 func cachedOnDisk(fs *RemoteFs, path string) bool {
 	buf := make([]byte, 1)
 	n, err := fs.cacheStore.Read(path, buf, 0)
@@ -874,11 +879,10 @@ func cachedOnDisk(fs *RemoteFs, path string) bool {
 func waitUntilDeleted(t *testing.T, fs *RemoteFs, path, why string) {
 	t.Helper()
 	deadline := time.Now().Add(45 * time.Second)
-	for cachedOnDisk(fs, path) {
+	for time.Sleep(20 * time.Millisecond); cachedOnDisk(fs, path); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal(why)
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
 }
 

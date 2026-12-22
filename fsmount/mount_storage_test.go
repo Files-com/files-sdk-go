@@ -3,6 +3,8 @@
 package fsmount
 
 import (
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -58,6 +60,45 @@ func TestFilescomfsDestroyRemovesOnlyTheMountsOwnStorage(t *testing.T) {
 	}
 	if _, err := os.Stat(parent); err != nil {
 		t.Fatalf("the caller's directory must survive: %v", err)
+	}
+}
+
+// Without the disk cache, working copies are in the mount's private storage.
+// Unmounting removes it while a save uploads, and the upload still sends the
+// whole file.
+func TestFilescomfsDestroyRemovesTheMountsStorageDuringAnUpload(t *testing.T) {
+	storage, err := newMountStorage(privateTempDir(t), DefaultFileSystemName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs, remote, local, _, _ := newTestFilescomfs(t)
+	local.localFsRoot = storage.local
+	fs.storage = storage
+	remote.writeSessionDir = storage.write
+	started, release := make(chan struct{}), make(chan struct{})
+	uploaded := make(chan string, 1)
+	remote.uploadWorkingCopy = func(_ context.Context, _ *fsNode, _ string, reader uploadWorkingCopyReader, mtime time.Time, _ uint64) (uploadedFileMetadata, error) {
+		close(started)
+		<-release
+		data, err := io.ReadAll(reader)
+		uploaded <- string(data)
+		return testUploadedMetadata(int64(len(data)), mtime), err
+	}
+
+	saved := make(chan int, 1)
+	go func() { saved <- saveMountFile(t, remote, "/report.docx", 0, "saved before the unmount", true) }()
+	<-started
+	fs.Destroy()
+	_, statErr := os.Stat(storage.root)
+	close(release)
+	got := <-uploaded
+	<-saved
+
+	if !os.IsNotExist(statErr) {
+		t.Fatalf("mount storage %s should be removed on Destroy, stat err=%v", storage.root, statErr)
+	}
+	if got != "saved before the unmount" {
+		t.Fatalf("uploaded %q", got)
 	}
 }
 

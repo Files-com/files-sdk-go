@@ -3,8 +3,11 @@
 package fsmount
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	iofs "io/fs"
 	"os"
@@ -19,6 +22,8 @@ import (
 	"time"
 
 	files_sdk "github.com/Files-com/files-sdk-go/v3"
+	"github.com/Files-com/files-sdk-go/v3/file"
+	"github.com/Files-com/files-sdk-go/v3/fsmount/events"
 	"github.com/Files-com/files-sdk-go/v3/fsmount/internal/cache/disk"
 	"github.com/Files-com/files-sdk-go/v3/lib"
 	"github.com/winfsp/cgofuse/fuse"
@@ -29,7 +34,17 @@ import (
 // one on the same cacheDir is a restart. The returned stop is the unmount.
 func newPendingTestFs(t *testing.T, storage *offlineStorage, cacheDir string) (*RemoteFs, func()) {
 	t.Helper()
+	return newPendingTestFsWithEvents(t, storage, cacheDir, nil)
+}
+
+// newPendingTestFsWithEvents is newPendingTestFs with publisher getting the
+// mount's events from the start, also those of the saves it restores.
+func newPendingTestFsWithEvents(t *testing.T, storage *offlineStorage, cacheDir string, publisher events.EventPublisher) (*RemoteFs, func()) {
+	t.Helper()
 	fs, vfs, _ := newTestRemoteFs(t)
+	if publisher != nil {
+		fs.events = publisher
+	}
 	cacheStore, err := disk.NewDiskCache(cacheDir)
 	if err != nil {
 		t.Fatal(err)
@@ -51,6 +66,11 @@ func newPendingTestFs(t *testing.T, storage *offlineStorage, cacheDir string) (*
 		}
 		storage.upload(path, data, mtime)
 		return testUploadedMetadata(int64(len(data)), mtime), nil
+	}
+	if storage.provider != nil {
+		fs.providerBackend = storage.provider
+		fs.backend = &providerRemoteBackend{provider: storage.provider}
+		fs.uploadWorkingCopy = fs.uploadWorkingCopyToProvider
 	}
 	keeper, err := newOfflineKeeper(fs)
 	if err != nil {
@@ -333,6 +353,32 @@ func TestOverlappingClosesOfAStalledSaveBothSucceed(t *testing.T) {
 		got, _ := storedContent(storage, path)
 		return got == content
 	})
+	waitUntilNoWaitingSaves(t, fs)
+}
+
+// The delete doesn't wait for the canceled upload, which still reads the
+// working copy.
+func TestDeletingAFileDuringItsUploadRemovesItsWorkingCopy(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	started, release := make(chan struct{}), make(chan struct{})
+	fs.uploadWorkingCopy = func(ctx context.Context, _ *fsNode, _ string, _ uploadWorkingCopyReader, _ time.Time, _ uint64) (uploadedFileMetadata, error) {
+		storageAnswered(ctx)
+		close(started)
+		<-release
+		return uploadedFileMetadata{}, ctx.Err()
+	}
+
+	saved := make(chan int, 1)
+	go func() { saved <- saveMountFile(t, fs, "/docs/new.txt", 0, "deleted while it uploads", true) }()
+	<-started
+	errc := fs.Unlink("/docs/new.txt")
+	close(release)
+	<-saved
+	if errc != 0 {
+		t.Fatalf("deleting new.txt: errno %d", errc)
+	}
 	waitUntilNoWaitingSaves(t, fs)
 }
 
@@ -1984,6 +2030,416 @@ func TestASaveWhoseUploadAnswerWasLostIsNotUploadedTwice(t *testing.T) {
 	}
 }
 
+// inPlaceUpload is what an inPlaceStorage does with an upload after each piece
+// of it is stored. An error cuts the upload off there.
+type inPlaceUpload func(path string, stored int) error
+
+// newInPlaceStorage returns storage that writes an upload under the file's own
+// name while it arrives, like FTP and SFTP, so an upload that is cut off
+// leaves part of the file. Like FTP, it only notices that an upload was
+// canceled when reading more of it fails.
+func newInPlaceStorage(files map[string]string, upload inPlaceUpload) *offlineStorage {
+	storage := newOfflineStorage(files)
+	entry := func(f files_sdk.File) ProviderEntry {
+		return ProviderEntry{Path: f.Path, Type: f.Type, Size: f.Size, ModTime: f.ModTime()}
+	}
+	stat := func(_ context.Context, path string) (ProviderEntry, error) {
+		f, err := storage.find(path)
+		if files_sdk.IsNotExist(err) {
+			err = os.ErrNotExist
+		}
+		return entry(f), err
+	}
+	storage.provider = &testProviderBackend{
+		statFunc: stat,
+		listFunc: func(ctx context.Context, path string) ([]ProviderEntry, error) {
+			it, err := storage.list(ctx, path)
+			if err != nil {
+				return nil, err
+			}
+			var entries []ProviderEntry
+			for it.Next() {
+				entries = append(entries, entry(it.File()))
+			}
+			return entries, it.Err()
+		},
+		readFunc: func(_ context.Context, path string) (io.ReadCloser, int64, error) {
+			content, err := storage.content(files_sdk.FileDownloadParams{File: files_sdk.File{Path: path}})
+			return io.NopCloser(strings.NewReader(string(content))), int64(len(content)), err
+		},
+		writeFunc: func(ctx context.Context, path string, reader io.Reader, _ int64, modTime time.Time) (ProviderEntry, error) {
+			var stored []byte
+			piece := make([]byte, 4)
+			for {
+				storage.mu.Lock()
+				down := storage.down
+				if !down {
+					storage.upload(path, slices.Clone(stored), time.Now())
+				}
+				storage.mu.Unlock()
+				if down {
+					return ProviderEntry{}, errOfflineTestUnreachable
+				}
+				if err := upload(path, len(stored)); err != nil {
+					return ProviderEntry{}, err
+				}
+				n, err := reader.Read(piece)
+				stored = append(stored, piece[:n]...)
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					return ProviderEntry{}, err
+				}
+			}
+			storage.with(func() { storage.upload(path, stored, modTime) })
+			return stat(ctx, path)
+		},
+	}
+	return storage
+}
+
+// cutOffSave saves content to path on storage that writes in place and goes
+// away in the middle of the upload.
+func cutOffSave(t *testing.T, path, content string, cacheDir string, publisher events.EventPublisher) (*RemoteFs, *offlineStorage, func()) {
+	t.Helper()
+	var storage *offlineStorage
+	var cut sync.Once
+	storage = newInPlaceStorage(map[string]string{"/docs/a.txt": "alpha"}, func(_ string, stored int) error {
+		var err error
+		if stored >= len(content)/2 {
+			cut.Do(func() {
+				storage.setDown(true)
+				err = errOfflineTestUnreachable
+			})
+		}
+		return err
+	})
+	fs, stop := newPendingTestFsWithEvents(t, storage, cacheDir, publisher)
+	readMountFile(t, fs, "/docs/a.txt")
+	_, exists := storedContent(storage, path)
+	if errc := saveMountFile(t, fs, path, 0, content, !exists); errc != 0 {
+		t.Fatalf("saving %s: errno %d", path, errc)
+	}
+	if got, _ := storedContent(storage, path); got == "" || got == content || !strings.HasPrefix(content, got) {
+		t.Fatalf("%s on the storage = %q, want the beginning of the save", path, got)
+	}
+	return fs, storage, stop
+}
+
+func TestACutOffSaveIsCompletedUnderItsOwnName(t *testing.T) {
+	const content = "saved while the server went away"
+	for name, path := range map[string]string{"new file": "/docs/new.txt", "stored file": "/docs/a.txt"} {
+		for _, restart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%v restart=%v", name, restart), func(t *testing.T) {
+				cacheDir := privateTempDir(t)
+				publisher := &captureEventPublisher{}
+				fs, storage, stop := cutOffSave(t, path, content, cacheDir, publisher)
+				if restart {
+					stop()
+					publisher = &captureEventPublisher{}
+					fs, _ = newPendingTestFsWithEvents(t, storage, cacheDir, publisher)
+				}
+				storageAnswersAgain(fs, storage)
+				waitUntilNoWaitingSaves(t, fs)
+				if got, _ := storedContent(storage, path); got != content {
+					t.Fatalf("%s on the storage = %q, want the whole save", path, got)
+				}
+				copyPath := strings.TrimSuffix(path, ".txt") + "_2.txt"
+				if got, ok := storedContent(storage, copyPath); ok {
+					t.Fatalf("the save was also uploaded as %s: %q", copyPath, got)
+				}
+				if rows := uploadRows(publisher, path); len(rows) != 1 || lastStatus(rows[0]) != events.TransferStatusComplete {
+					t.Fatalf("rows = %+v, want the save on one completed row", rows)
+				}
+			})
+		}
+	}
+}
+
+// Azure Files grows the file before it takes the next piece, so the piece that
+// was on its way when the storage went away is zeros.
+func TestACutOffSaveThatEndsInZerosIsCompletedUnderItsOwnName(t *testing.T) {
+	const content = "saved while the server went away"
+	for name, left := range map[string]string{
+		"part of the size": content[:16] + strings.Repeat("\x00", 8),
+		"the full size":    content[:16] + strings.Repeat("\x00", len(content)-16),
+		"nothing arrived":  strings.Repeat("\x00", 8),
+	} {
+		t.Run(name, func(t *testing.T) {
+			fs, storage, _ := cutOffSave(t, "/docs/new.txt", content, privateTempDir(t), nil)
+			storage.set("/docs/new.txt", left)
+
+			storageAnswersAgain(fs, storage)
+			waitUntilNoWaitingSaves(t, fs)
+			if got, _ := storedContent(storage, "/docs/new.txt"); got != content {
+				t.Fatalf("new.txt on the storage = %q, want the whole save", got)
+			}
+			if got, ok := storedContent(storage, "/docs/new_2.txt"); ok {
+				t.Fatalf("the save was also uploaded as new_2.txt: %q", got)
+			}
+		})
+	}
+}
+
+func TestOnlyOnePieceOfZerosCountsAsACutOffUpload(t *testing.T) {
+	const start = 200_000
+	saved := bytes.Repeat([]byte("saved"), (start+maxCutOffZeros+10)/5)
+	leftWith := func(zeros int, end string) string {
+		return string(saved[:start]) + strings.Repeat("\x00", zeros) + end
+	}
+	for name, tt := range map[string]struct {
+		stored string
+		want   bool
+	}{
+		"no zeros":                  {stored: leftWith(0, ""), want: true},
+		"one piece":                 {stored: leftWith(maxCutOffZeros, ""), want: true},
+		"more than one piece":       {stored: leftWith(maxCutOffZeros+1, ""), want: false},
+		"content after the zeros":   {stored: leftWith(300_000, "x"), want: false},
+		"their content, then zeros": {stored: string(saved[:start]) + "x" + strings.Repeat("\x00", 300_000), want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storage := newInPlaceStorage(map[string]string{"/docs/a.txt": tt.stored}, func(string, int) error { return nil })
+			fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+
+			got, _, err := fs.storageHasCutOff(t.Context(), "/docs/a.txt", io.NewSectionReader(bytes.NewReader(saved), 0, int64(len(saved))))
+			if err != nil || got != tt.want {
+				t.Fatalf("storageHasCutOff = %v, %v, want %v", got, err, tt.want)
+			}
+		})
+	}
+}
+
+// The storage can still be writing what it received when the save is checked.
+func TestACutOffSaveTheStorageIsStillWritingIsCompletedUnderItsOwnName(t *testing.T) {
+	const content = "saved while the server went away"
+	const path = "/docs/new.txt"
+	for name, tt := range map[string]struct {
+		// How much of the save the storage has when it is read, and after that.
+		read, after int
+		retried     bool
+	}{
+		"until it is read":     {read: 24, after: 24},
+		"after it is read too": {read: 24, after: 28, retried: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fs, storage, _ := cutOffSave(t, path, content, privateTempDir(t), nil)
+			var reads atomic.Int32
+			read := storage.provider.(*testProviderBackend).readFunc
+			storage.provider.(*testProviderBackend).readFunc = func(ctx context.Context, path string) (io.ReadCloser, int64, error) {
+				if reads.Add(1) > 1 {
+					return read(ctx, path)
+				}
+				storage.set(path, content[:tt.read])
+				defer storage.set(path, content[:tt.after])
+				return read(ctx, path)
+			}
+
+			storageAnswersAgain(fs, storage)
+			if tt.retried {
+				waitUntil(t, "the save waits for the storage to finish", func() bool {
+					fs.pending.mu.Lock()
+					defer fs.pending.mu.Unlock()
+					return reads.Load() == 1 && fs.pending.timer != nil
+				})
+				if got, _ := storedContent(storage, path); got != content[:tt.after] {
+					t.Fatalf("new.txt on the storage = %q, want it left alone while the storage writes it", got)
+				}
+				fs.pending.kick()
+			}
+			waitUntilNoWaitingSaves(t, fs)
+			if got, _ := storedContent(storage, path); got != content {
+				t.Fatalf("new.txt on the storage = %q, want the whole save", got)
+			}
+			if got, ok := storedContent(storage, "/docs/new_2.txt"); ok {
+				t.Fatalf("the save was also uploaded as new_2.txt: %q", got)
+			}
+		})
+	}
+}
+
+func TestAFileChangedElsewhereAfterACutOffSaveIsKept(t *testing.T) {
+	const content = "saved while the server went away"
+	for name, theirs := range map[string]string{
+		"other content":            "theirs",
+		"same beginning":           "saved while the others worked",
+		"longer than this save":    content + ", then added to",
+		"same size, last byte off": content[:len(content)-1] + "!",
+		"zeros, then their own":    content[:16] + "\x00\x00\x00\x00theirs",
+		"their own, then zeros":    content[:16] + "theirs\x00\x00\x00\x00",
+		"zeros after this save":    content + "\x00\x00\x00\x00",
+	} {
+		t.Run(name, func(t *testing.T) {
+			fs, storage, _ := cutOffSave(t, "/docs/new.txt", content, privateTempDir(t), nil)
+			storage.set("/docs/new.txt", theirs)
+
+			storageAnswersAgain(fs, storage)
+			waitUntilNoWaitingSaves(t, fs)
+			if got, _ := storedContent(storage, "/docs/new.txt"); got != theirs {
+				t.Fatalf("new.txt on the storage = %q, want theirs kept", got)
+			}
+			if got, _ := storedContent(storage, "/docs/new_2.txt"); got != content {
+				t.Fatalf("new_2.txt on the storage = %q, want this computer's save", got)
+			}
+		})
+	}
+}
+
+// Without an upload of the save, whatever the storage has is someone else's,
+// also when the save starts with it.
+func TestAFileShortenedElsewhereBeforeTheSaveUploadsIsKept(t *testing.T) {
+	storage := newInPlaceStorage(map[string]string{"/docs/a.txt": "alpha"}, func(string, int) error { return nil })
+	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	// The storage is known not to answer, so the save waits without trying.
+	fs.offline.markUnreachable()
+	if errc := saveMountFile(t, fs, "/docs/a.txt", 5, " edited", false); errc != 0 {
+		t.Fatalf("saving a.txt offline: errno %d", errc)
+	}
+	storage.set("/docs/a.txt", "alp")
+
+	storageAnswersAgain(fs, storage)
+	waitUntilNoWaitingSaves(t, fs)
+	if got, _ := storedContent(storage, "/docs/a.txt"); got != "alp" {
+		t.Fatalf("a.txt on the storage = %q, want their version kept", got)
+	}
+	if got, _ := storedContent(storage, "/docs/a_2.txt"); got != "alpha edited" {
+		t.Fatalf("a_2.txt on the storage = %q, want this computer's save", got)
+	}
+}
+
+func TestMountingAgainDuringAnUploadLeavesOneFile(t *testing.T) {
+	cacheDir := privateTempDir(t)
+	content := strings.Repeat("uploaded slowly ", 64)
+	var once sync.Once
+	halfway := make(chan struct{})
+	storage := newInPlaceStorage(map[string]string{"/docs/a.txt": "alpha"}, func(_ string, stored int) error {
+		if stored >= len(content)/2 {
+			once.Do(func() { close(halfway) })
+		}
+		time.Sleep(2 * time.Millisecond)
+		return nil
+	})
+	firstEvents, secondEvents := &captureEventPublisher{}, &captureEventPublisher{}
+	first, stopFirst := newPendingTestFsWithEvents(t, storage, cacheDir, firstEvents)
+	readMountFile(t, first, "/docs/a.txt")
+	errc, fh := first.Create("/docs/one.txt", fuse.O_RDWR|fuse.O_CREAT, 0o644)
+	if errc != 0 {
+		t.Fatalf("creating one.txt: errno %d", errc)
+	}
+	if n := first.Write("/docs/one.txt", []byte(content), 0, fh); n != len(content) {
+		t.Fatalf("Write returned %d", n)
+	}
+	closed := make(chan int, 1)
+	go func() { closed <- first.Release("/docs/one.txt", fh) }()
+	<-halfway
+	stopFirst()
+
+	second, _ := newPendingTestFsWithEvents(t, storage, cacheDir, secondEvents)
+	if errc := <-closed; errc != 0 {
+		t.Fatalf("closing one.txt: errno %d, want 0 for a save the new mount uploads", errc)
+	}
+	waitUntilNoWaitingSaves(t, second)
+	if got, _ := storedContent(storage, "/docs/one.txt"); got != content {
+		t.Fatalf("one.txt on the storage has %d bytes, want %d", len(got), len(content))
+	}
+	if _, ok := storedContent(storage, "/docs/one_2.txt"); ok {
+		t.Fatal("the save was also uploaded as one_2.txt")
+	}
+	// The first mount's row ends, and the save goes on with one of the second.
+	if rows := uploadRows(firstEvents, "/docs/one.txt"); len(rows) != 1 || lastStatus(rows[0]) != events.TransferStatusCanceled {
+		t.Fatalf("rows of the first mount = %+v, want one canceled row", rows)
+	}
+	if rows := uploadRows(secondEvents, "/docs/one.txt"); len(rows) != 1 || rows[0][0].Status != events.TransferStatusWaiting || lastStatus(rows[0]) != events.TransferStatusComplete {
+		t.Fatalf("rows of the second mount = %+v, want one row from waiting to complete", rows)
+	}
+}
+
+// Disconnecting a drive doesn't stop the upload of a file saved on it.
+func TestAnUploadGoesOnAfterItsMountStops(t *testing.T) {
+	content := strings.Repeat("uploaded slowly ", 16)
+	var once sync.Once
+	halfway := make(chan struct{})
+	storage := newInPlaceStorage(map[string]string{"/docs/a.txt": "alpha"}, func(_ string, stored int) error {
+		if stored >= len(content)/2 {
+			once.Do(func() { close(halfway) })
+		}
+		time.Sleep(2 * time.Millisecond)
+		return nil
+	})
+	fs, stop := newPendingTestFs(t, storage, privateTempDir(t))
+	readMountFile(t, fs, "/docs/a.txt")
+	errc, fh := fs.Create("/docs/one.txt", fuse.O_RDWR|fuse.O_CREAT, 0o644)
+	if errc != 0 {
+		t.Fatalf("creating one.txt: errno %d", errc)
+	}
+	if n := fs.Write("/docs/one.txt", []byte(content), 0, fh); n != len(content) {
+		t.Fatalf("Write returned %d", n)
+	}
+	closed := make(chan int, 1)
+	go func() { closed <- fs.Release("/docs/one.txt", fh) }()
+	<-halfway
+	stop()
+
+	if errc := <-closed; errc != 0 {
+		t.Fatalf("closing one.txt: errno %d", errc)
+	}
+	if got, _ := storedContent(storage, "/docs/one.txt"); got != content {
+		t.Fatalf("one.txt on the storage has %d bytes, want %d", len(got), len(content))
+	}
+}
+
+// Nothing on the stopped mount tries the save again, so its row must not wait.
+func TestAnUploadCutOffAfterItsMountStopsLeavesNoWaitingRow(t *testing.T) {
+	cacheDir := privateTempDir(t)
+	content := strings.Repeat("uploaded slowly ", 16)
+	var once sync.Once
+	halfway, stopped := make(chan struct{}), make(chan struct{})
+	storage := newInPlaceStorage(map[string]string{"/docs/a.txt": "alpha"}, func(_ string, stored int) error {
+		if stored >= len(content)/2 {
+			once.Do(func() { close(halfway) })
+			<-stopped
+		}
+		return nil
+	})
+	firstEvents, secondEvents := &captureEventPublisher{}, &captureEventPublisher{}
+	first, stopFirst := newPendingTestFsWithEvents(t, storage, cacheDir, firstEvents)
+	readMountFile(t, first, "/docs/a.txt")
+	errc, fh := first.Create("/docs/one.txt", fuse.O_RDWR|fuse.O_CREAT, 0o644)
+	if errc != 0 {
+		t.Fatalf("creating one.txt: errno %d", errc)
+	}
+	if n := first.Write("/docs/one.txt", []byte(content), 0, fh); n != len(content) {
+		t.Fatalf("Write returned %d", n)
+	}
+	closed := make(chan int, 1)
+	go func() { closed <- first.Release("/docs/one.txt", fh) }()
+	<-halfway
+	stopFirst()
+	storage.setDown(true)
+	close(stopped)
+	if errc := <-closed; errc != 0 {
+		t.Fatalf("closing one.txt: errno %d, want 0 for a save the next mount uploads", errc)
+	}
+	if rows := uploadRows(firstEvents, "/docs/one.txt"); len(rows) != 1 || lastStatus(rows[0]) != events.TransferStatusCanceled {
+		t.Fatalf("rows of the stopped mount = %+v, want one canceled row", rows)
+	}
+
+	second, _ := newPendingTestFsWithEvents(t, storage, cacheDir, secondEvents)
+	storageAnswersAgain(second, storage)
+	waitUntilNoWaitingSaves(t, second)
+	if got, _ := storedContent(storage, "/docs/one.txt"); got != content {
+		t.Fatalf("one.txt on the storage has %d bytes, want %d", len(got), len(content))
+	}
+	if _, ok := storedContent(storage, "/docs/one_2.txt"); ok {
+		t.Fatal("the save was also uploaded as one_2.txt")
+	}
+	if rows := uploadRows(secondEvents, "/docs/one.txt"); len(rows) != 1 || lastStatus(rows[0]) != events.TransferStatusComplete {
+		t.Fatalf("rows of the next mount = %+v, want one completed row", rows)
+	}
+}
+
 func TestAVersionSavedElsewhereInTheSameSecondIsNotTakenForThisOne(t *testing.T) {
 	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
 	fs, _ := newPendingTestFs(t, storage, privateTempDir(t))
@@ -2044,5 +2500,190 @@ func TestCountUnsentFilesFailsWhenItCantReadTheSaves(t *testing.T) {
 	}
 	if n, err := CountUnsentFiles(cacheDir); err == nil {
 		t.Fatalf("CountUnsentFiles = %d, want an error", n)
+	}
+}
+
+// uploadRows returns the upload events of the file whose remote path ends in
+// name, grouped by row in the order the rows started.
+func uploadRows(publisher *captureEventPublisher, name string) [][]events.TransferEvent {
+	var ids []string
+	rows := map[string][]events.TransferEvent{}
+	for _, event := range publisher.transferEvents() {
+		if event.Direction != events.TransferDirectionUpload || !strings.HasSuffix(event.RemotePath, name) {
+			continue
+		}
+		if _, ok := rows[event.ID]; !ok {
+			ids = append(ids, event.ID)
+		}
+		rows[event.ID] = append(rows[event.ID], event)
+	}
+	grouped := make([][]events.TransferEvent, 0, len(ids))
+	for _, id := range ids {
+		grouped = append(grouped, rows[id])
+	}
+	return grouped
+}
+
+func lastStatus(row []events.TransferEvent) events.TransferStatus {
+	return row[len(row)-1].Status
+}
+
+func TestWaitingSaveKeepsOneRowUntilItUploads(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	publisher := &captureEventPublisher{}
+	fs, _ := newPendingTestFsWithEvents(t, storage, privateTempDir(t), publisher)
+	readMountFile(t, fs, "/docs/a.txt")
+	// The storage goes away after it took part of the first upload.
+	upload := fs.uploadWorkingCopy
+	fs.uploadWorkingCopy = func(ctx context.Context, node *fsNode, path string, reader uploadWorkingCopyReader, mtime time.Time, fh uint64) (uploadedFileMetadata, error) {
+		fs.uploadProgressFunc(node)(3)
+		return upload(ctx, node, path, reader, mtime, fh)
+	}
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/a.txt", 5, " edited", false); errc != 0 {
+		t.Fatalf("saving a.txt offline: errno %d", errc)
+	}
+	// Saved again while the first save still waits.
+	if errc := saveMountFile(t, fs, "/docs/a.txt", 12, " twice", false); errc != 0 {
+		t.Fatalf("saving a.txt again offline: errno %d", errc)
+	}
+	rows := uploadRows(publisher, "/docs/a.txt")
+	if len(rows) != 1 || lastStatus(rows[0]) != events.TransferStatusWaiting {
+		t.Fatalf("rows offline = %+v, want one waiting row", rows)
+	}
+	waiting := rows[0][len(rows[0])-1]
+	if waiting.Size != int64(len("alpha edited twice")) || waiting.TransferredBytes != 0 || waiting.Error != "" {
+		t.Fatalf("waiting row = %+v, want the size of the last save, nothing sent and no error", waiting)
+	}
+
+	storageAnswersAgain(fs, storage)
+	waitUntil(t, "the save is uploaded", func() bool {
+		rows := uploadRows(publisher, "/docs/a.txt")
+		return len(rows) > 0 && lastStatus(rows[len(rows)-1]) == events.TransferStatusComplete
+	})
+	rows = uploadRows(publisher, "/docs/a.txt")
+	if len(rows) != 1 {
+		t.Fatalf("rows = %+v, want the save on one row", rows)
+	}
+	for _, event := range rows[0] {
+		if event.Status == events.TransferStatusErrored {
+			t.Fatalf("the waiting save was reported failed: %+v", rows[0])
+		}
+	}
+}
+
+func TestFileMovedOntoTheDriveWaitsOnTheRowOfItsUpload(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	publisher := &captureEventPublisher{}
+	fs, _ := newPendingTestFsWithEvents(t, storage, privateTempDir(t), publisher)
+	readMountFile(t, fs, "/docs/a.txt")
+	backend := storage.backend()
+	backend.uploadWithResumeFunc = func(...file.UploadOption) (file.UploadResumable, error) {
+		return file.UploadResumable{}, errOfflineTestUnreachable
+	}
+	fs.backend = backend
+	storage.setDown(true)
+	src := filepath.Join(t.TempDir(), "saved.tmp")
+	if err := os.WriteFile(src, []byte("moved here"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	waiting, err := fs.uploadForRename(src, "/docs/new.txt", nil)
+	if !waiting || err != nil {
+		t.Fatalf("uploadForRename = %t, %v, want the save to wait", waiting, err)
+	}
+	rows := uploadRows(publisher, "/docs/new.txt")
+	if len(rows) != 1 || lastStatus(rows[0]) != events.TransferStatusWaiting {
+		t.Fatalf("rows = %+v, want one waiting row", rows)
+	}
+}
+
+func TestSaveThatIsNotKeptIsReportedFailed(t *testing.T) {
+	fs, vfs, _ := newTestRemoteFs(t)
+	defer vfs.destroy()
+	publisher := &captureEventPublisher{}
+	fs.events = publisher
+	fs.uploadWorkingCopy = func(context.Context, *fsNode, string, uploadWorkingCopyReader, time.Time, uint64) (uploadedFileMetadata, error) {
+		return uploadedFileMetadata{}, errOfflineTestUnreachable
+	}
+
+	// Without the disk cache nothing keeps the save.
+	saveMountFile(t, fs, "/lost.txt", 0, "lost", true)
+
+	rows := uploadRows(publisher, "/lost.txt")
+	if len(rows) != 1 || lastStatus(rows[0]) != events.TransferStatusErrored {
+		t.Fatalf("rows = %+v, want one failed row", rows)
+	}
+}
+
+func TestWaitingSaveIsShownAgainAfterARestart(t *testing.T) {
+	cacheDir := privateTempDir(t)
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	firstEvents := &captureEventPublisher{}
+	first, stopFirst := newPendingTestFsWithEvents(t, storage, cacheDir, firstEvents)
+	if err := first.KeepOffline("/docs", true); err != nil {
+		t.Fatal(err)
+	}
+	waitForStates(t, first, map[string]OfflineState{"/docs": OfflineKept})
+	storage.setDown(true)
+	if errc := saveMountFile(t, first, "/docs/new.txt", 0, "made offline", true); errc != 0 {
+		t.Fatalf("saving new.txt offline: errno %d", errc)
+	}
+	stopFirst()
+	// The mount stopped, so its row ends instead of waiting forever.
+	if rows := uploadRows(firstEvents, "/docs/new.txt"); len(rows) != 1 || lastStatus(rows[0]) != events.TransferStatusCanceled {
+		t.Fatalf("rows after the mount stopped = %+v", rows)
+	}
+
+	secondEvents := &captureEventPublisher{}
+	second, _ := newPendingTestFsWithEvents(t, storage, cacheDir, secondEvents)
+	rows := uploadRows(secondEvents, "/docs/new.txt")
+	if len(rows) != 1 || rows[0][0].Status != events.TransferStatusWaiting {
+		t.Fatalf("rows after the restart = %+v, want the restored save waiting", rows)
+	}
+
+	storageAnswersAgain(second, storage)
+	waitUntil(t, "the save is uploaded", func() bool {
+		rows := uploadRows(secondEvents, "/docs/new.txt")
+		return len(rows) == 1 && lastStatus(rows[0]) == events.TransferStatusComplete
+	})
+}
+
+func TestDeletedWaitingSaveEndsItsRow(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	publisher := &captureEventPublisher{}
+	fs, _ := newPendingTestFsWithEvents(t, storage, privateTempDir(t), publisher)
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/new.txt", 0, "made offline", true); errc != 0 {
+		t.Fatalf("saving new.txt offline: errno %d", errc)
+	}
+	if errc := fs.Unlink("/docs/new.txt"); errc != 0 {
+		t.Fatalf("Unlink: errno %d", errc)
+	}
+	if rows := uploadRows(publisher, "/docs/new.txt"); len(rows) != 1 || lastStatus(rows[0]) != events.TransferStatusCanceled {
+		t.Fatalf("rows = %+v, want the row ended", rows)
+	}
+}
+
+func TestRenamedWaitingSaveShowsItsNewName(t *testing.T) {
+	storage := newOfflineStorage(map[string]string{"/docs/a.txt": "alpha"})
+	publisher := &captureEventPublisher{}
+	fs, _ := newPendingTestFsWithEvents(t, storage, privateTempDir(t), publisher)
+	readMountFile(t, fs, "/docs/a.txt")
+	storage.setDown(true)
+	if errc := saveMountFile(t, fs, "/docs/new.txt", 0, "made offline", true); errc != 0 {
+		t.Fatalf("saving new.txt offline: errno %d", errc)
+	}
+	if errc := fs.Rename("/docs/new.txt", "/docs/renamed.txt"); errc != 0 {
+		t.Fatalf("Rename: errno %d", errc)
+	}
+	rows := uploadRows(publisher, "/docs/new.txt")
+	renamed := uploadRows(publisher, "/docs/renamed.txt")
+	if len(rows) != 1 || len(renamed) != 1 || renamed[0][0].ID != rows[0][0].ID {
+		t.Fatalf("rows = %+v, renamed = %+v, want the row moved", rows, renamed)
+	}
+	if lastStatus(renamed[0]) != events.TransferStatusWaiting {
+		t.Fatalf("renamed row = %+v, want it waiting", renamed[0])
 	}
 }

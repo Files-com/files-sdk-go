@@ -153,8 +153,39 @@ func (r *transferReporter) CompletePartial(transferredBytes int64) {
 	r.terminal(events.TransferStatusComplete, transferredBytes, "", true)
 }
 
+// Waiting reports an upload that waits until the storage can be reached. The
+// row stays open and starts over when the upload is sent again.
+func (r *transferReporter) Waiting() {
+	r.mu.Lock()
+	if r.terminalEmitted {
+		r.mu.Unlock()
+		return
+	}
+	r.lastProgressBytes = 0
+	r.progressEmitted = false
+	r.mu.Unlock()
+	r.publish(events.TransferStatusWaiting, 0, time.Time{}, "")
+}
+
+// setFile points the row of a waiting upload at the file it now stands for,
+// which a rename or a newer save changed.
+func (r *transferReporter) setFile(localPath string, remotePath string, size int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.localPath, r.remotePath = localPath, remotePath
+	r.size = max(size, 0)
+}
+
+// Canceled ends a row whose upload won't happen here, as a waiting save of a
+// file that was deleted, or one left for the next mount.
+func (r *transferReporter) Canceled() {
+	r.terminal(events.TransferStatusCanceled, transferredBytesUnchanged, "", false)
+}
+
+// Error ends the row of an upload or download that failed. A nil r is one that
+// failed before it had a row.
 func (r *transferReporter) Error(err error, transferredBytes int64) {
-	if err == nil {
+	if r == nil || err == nil {
 		return
 	}
 
@@ -238,5 +269,54 @@ func (r *transferReporter) normalizeTransferredLocked() {
 	}
 	if r.size > 0 && r.transferredBytes > r.size {
 		r.transferredBytes = r.size
+	}
+}
+
+// reportWaiting shows the save of session at path as waiting for the storage,
+// and returns the row it is on: transfer, the row of the upload that just
+// failed, or else the row the save already has, or a new one.
+func (fs *RemoteFs) reportWaiting(session *writeSession, path string, transfer *transferReporter) *transferReporter {
+	session.mu.Lock()
+	if transfer == nil {
+		transfer = session.waitingTransfer
+	}
+	size := session.currentSize
+	session.mu.Unlock()
+	if transfer == nil {
+		transfer = fs.newTransferReporter(events.TransferDirectionUpload, path, size)
+	} else {
+		localPath, remotePath := fs.paths(path)
+		transfer.setFile(localPath, remotePath, size)
+	}
+	transfer.Waiting()
+	return transfer
+}
+
+// waitingMoved shows the waiting save of session under path, its file's new
+// name.
+func (fs *RemoteFs) waitingMoved(session *writeSession, path string) {
+	session.mu.Lock()
+	transfer := session.waitingTransfer
+	session.mu.Unlock()
+	if transfer != nil {
+		fs.reportWaiting(session, path, transfer)
+	}
+}
+
+// deferUpload makes the save of session at path wait for the storage, and
+// shows it as waiting. transfer is the row of the upload that just failed, or
+// nil when none ran. newFile is as in writeSessionDeferUpload.
+func (fs *RemoteFs) deferUpload(node *fsNode, session *writeSession, path string, newFile bool, transfer *transferReporter) {
+	transfer = fs.reportWaiting(session, path, transfer)
+	if !node.writeSessionDeferUpload(newFile, transfer) {
+		// The file was deleted meanwhile, so nothing will upload.
+		transfer.Canceled()
+		return
+	}
+	if fs.pending.stopped() {
+		// The next mount shows the save again when it restores it.
+		if transfer := session.takeWaitingTransfer(); transfer != nil {
+			transfer.Canceled()
+		}
 	}
 }

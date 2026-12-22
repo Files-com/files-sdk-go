@@ -55,6 +55,12 @@ type writeSession struct {
 	retryHeld bool
 	// retrying is set while a retry uploads the save in the background.
 	retrying bool
+	// uploadStarted is set once a save of the file started uploading to storage
+	// that may keep part of it, until one is uploaded.
+	uploadStarted bool
+	// waitingTransfer is the row that shows the save waiting for the storage.
+	// The retry reports on it, so the save keeps one row until it uploads.
+	waitingTransfer *transferReporter
 
 	handles map[uint64]struct{}
 	upload  *activeUpload
@@ -80,7 +86,7 @@ func newWriteSession(workingDir string, path string, mtime time.Time) (*writeSes
 		}
 		workingDir, ownedDir = dir, dir
 	}
-	f, err := os.CreateTemp(workingDir, "filescomfs-write-*")
+	f, err := createWorkingCopy(workingDir)
 	if err != nil {
 		if ownedDir != "" {
 			_ = os.Remove(ownedDir)
@@ -100,12 +106,29 @@ func newWriteSession(workingDir string, path string, mtime time.Time) (*writeSes
 	return session, nil
 }
 
+// createWorkingCopy creates a working copy in dir. Everything that opens it
+// uses openLocalFile, so it can be deleted while it is open on Windows too:
+// its upload may still read it when the file is deleted or the mount stops.
+func createWorkingCopy(dir string) (*os.File, error) {
+	created, err := os.CreateTemp(dir, "filescomfs-write-*")
+	if err != nil {
+		return nil, err
+	}
+	created.Close()
+	f, err := openLocalFile(created.Name(), os.O_RDWR, 0)
+	if err != nil {
+		_ = os.Remove(created.Name())
+		return nil, err
+	}
+	return f, nil
+}
+
 // restoreWriteSession reopens the working copy of a save that hadn't been
 // uploaded when the mount last stopped, so it is uploaded once the storage can
 // be reached. The upload of a file that is on the storage goes to its path, so
 // a rename moves the file on the storage first.
 func restoreWriteSession(path string, workingCopyPath string, mtime time.Time, newFile bool) (*writeSession, error) {
-	f, err := os.OpenFile(workingCopyPath, os.O_RDWR, 0)
+	f, err := openLocalFile(workingCopyPath, os.O_RDWR, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +155,20 @@ func restoreWriteSession(path string, workingCopyPath string, mtime time.Time, n
 	return session, nil
 }
 
+// takeWaitingTransfer returns the row of the save waiting for the storage, if
+// there is one, for the upload that tries it again.
+func (s *writeSession) takeWaitingTransfer() *transferReporter {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	transfer := s.waitingTransfer
+	s.waitingTransfer = nil
+	return transfer
+}
+
 func (s *writeSession) closeAndRemoveWorkingCopy() error {
+	if transfer := s.takeWaitingTransfer(); transfer != nil {
+		transfer.Canceled()
+	}
 	s.mu.Lock()
 	path := s.workingCopyPath
 	f := s.workingCopy

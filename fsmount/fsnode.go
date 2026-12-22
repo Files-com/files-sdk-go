@@ -697,17 +697,21 @@ func (n *fsNode) writeSessionFinishUpload(size int64, err error) bool {
 // couldn't be reached. The session keeps the saved content, stays writable,
 // and waits for a retry. A new file isn't on the storage, so a rename before
 // the retry changes where it uploads. A file that is on the storage keeps
-// uploading to its path, and a rename moves it on the storage first.
-func (n *fsNode) writeSessionDeferUpload(newFile bool) bool {
+// uploading to its path, and a rename moves it on the storage first. transfer
+// is the row that shows the save waiting, which the retry goes on with. It
+// reports false when the session is gone, as after a delete.
+func (n *fsNode) writeSessionDeferUpload(newFile bool, transfer *transferReporter) bool {
 	n.writeMu.Lock()
 	session := n.writeSession
-	n.writeMu.Unlock()
 	if session == nil {
+		n.writeMu.Unlock()
 		return false
 	}
 
 	session.mu.Lock()
+	n.writeMu.Unlock()
 	upload := session.upload
+	session.waitingTransfer = transfer
 	session.dirty = true
 	session.lastUploadErr = nil
 	session.uploadDeferred = true

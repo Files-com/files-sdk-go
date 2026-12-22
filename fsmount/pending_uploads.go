@@ -3,6 +3,7 @@
 package fsmount
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -45,14 +46,16 @@ const (
 // the size of the working copy that was saved. New is set for a file that
 // isn't on the storage yet. BaseSize and BaseMtime are the storage's version
 // the save started from, when known, so a delete or an upload after a restart
-// still checks that the storage has that version.
+// still checks that the storage has that version. UploadStarted is set once
+// the save started uploading to storage that may keep part of it.
 type pendingRecord struct {
-	Path      string    `json:"path"`
-	Size      int64     `json:"size"`
-	Mtime     time.Time `json:"mtime"`
-	New       bool      `json:"new,omitempty"`
-	BaseSize  int64     `json:"base_size,omitempty"`
-	BaseMtime time.Time `json:"base_mtime,omitzero"`
+	Path          string    `json:"path"`
+	Size          int64     `json:"size"`
+	Mtime         time.Time `json:"mtime"`
+	New           bool      `json:"new,omitempty"`
+	BaseSize      int64     `json:"base_size,omitempty"`
+	BaseMtime     time.Time `json:"base_mtime,omitzero"`
+	UploadStarted bool      `json:"upload_started,omitempty"`
 }
 
 // pendingDelete is a delete of a file waiting for the storage. Size and Mtime
@@ -71,8 +74,9 @@ type pendingDelete struct {
 // copy there before the upload starts. The record is removed when the upload
 // succeeds, fails for a reason a retry wouldn't fix, or the file is deleted.
 type pendingUploads struct {
-	fs  *RemoteFs
-	dir string
+	fs      *RemoteFs
+	dir     string
+	uploads *mountUploads
 
 	// Serializes record writes.
 	recordMu sync.Mutex
@@ -108,11 +112,69 @@ func newPendingUploads(fs *RemoteFs) (*pendingUploads, error) {
 	return &pendingUploads{
 		fs:      fs,
 		dir:     dir,
+		uploads: takeOverUploads(dir),
 		delay:   pendingRetryFirstDelay,
 		ctx:     ctx,
 		cancel:  cancel,
 		deletes: make(map[string]pendingDelete),
 	}, nil
+}
+
+// mountUploads are the uploads of one mount's saves. The upload of a file that
+// was just saved goes on after its mount stops, until the next mount that
+// keeps its saves in the same folder stops it and uploads the save itself.
+type mountUploads struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	running sync.WaitGroup
+}
+
+var (
+	uploadsByDirMu sync.Mutex
+	// uploadsByDir has the uploads of the last mount that keeps its saves in
+	// each folder.
+	uploadsByDir = make(map[string]*mountUploads)
+)
+
+// takeOverUploads returns the uploads of a new mount that keeps its saves in
+// dir. It first stops those an earlier mount left running and waits for them
+// to end, so no save uploads twice.
+func takeOverUploads(dir string) *mountUploads {
+	uploads := &mountUploads{}
+	uploads.ctx, uploads.cancel = context.WithCancel(context.Background())
+	uploadsByDirMu.Lock()
+	earlier := uploadsByDir[dir]
+	uploadsByDir[dir] = uploads
+	if earlier != nil {
+		earlier.cancel()
+	}
+	uploadsByDirMu.Unlock()
+	if earlier != nil {
+		earlier.running.Wait()
+	}
+	return uploads
+}
+
+// begin adds an upload that cancel stops. The returned function ends it. Once
+// another mount took over, the upload is canceled right away.
+func (u *mountUploads) begin(cancel context.CancelFunc) (end func()) {
+	uploadsByDirMu.Lock()
+	defer uploadsByDirMu.Unlock()
+	if u.takenOver() {
+		cancel()
+		return func() {}
+	}
+	u.running.Add(1)
+	stop := context.AfterFunc(u.ctx, cancel)
+	return func() {
+		stop()
+		u.running.Done()
+	}
+}
+
+// takenOver reports whether another mount took over the saves.
+func (u *mountUploads) takenOver() bool {
+	return u.ctx.Err() != nil
 }
 
 func pendingRecordPath(workingCopyPath string) string {
@@ -209,15 +271,19 @@ func (p *pendingUploads) save(workingCopyPath string, record pendingRecord) bool
 	if filepath.Dir(workingCopyPath) != p.dir {
 		return false
 	}
-	path := record.Path
+	p.recordMu.Lock()
+	defer p.recordMu.Unlock()
+	return p.saveLocked(workingCopyPath, record)
+}
+
+// saveLocked is save for a caller that holds recordMu.
+func (p *pendingUploads) saveLocked(workingCopyPath string, record pendingRecord) bool {
 	data, err := json.Marshal(record)
 	if err == nil {
-		p.recordMu.Lock()
 		err = p.writeFileAtomic(pendingRecordPath(workingCopyPath), data)
-		p.recordMu.Unlock()
 	}
 	if err != nil {
-		p.fs.log.Error("Failed to record the save of %v, it won't be retried after a restart: %v", path, err)
+		p.fs.log.Error("Failed to record the save of %v, it won't be retried after a restart: %v", record.Path, err)
 		return false
 	}
 	return true
@@ -230,7 +296,7 @@ func (p *pendingUploads) save(workingCopyPath string, record pendingRecord) bool
 func (p *pendingUploads) record(session *writeSession, path string, mtime time.Time, newFile bool) {
 	session.mu.Lock()
 	workingCopyPath, workingCopy := session.workingCopyPath, session.workingCopy
-	record := pendingRecord{Path: path, Size: session.currentSize, Mtime: mtime, New: newFile, BaseSize: session.baselineSize, BaseMtime: session.baselineMtime}
+	record := pendingRecord{Path: path, Size: session.currentSize, Mtime: mtime, New: newFile, BaseSize: session.baselineSize, BaseMtime: session.baselineMtime, UploadStarted: session.uploadStarted}
 	session.mu.Unlock()
 	if workingCopy == nil {
 		return
@@ -299,7 +365,7 @@ func (p *pendingUploads) keepSavedCopy(session *writeSession) error {
 	if session.workingCopy == nil || session.recordedPath != session.workingCopyPath {
 		return nil
 	}
-	edit, err := os.CreateTemp(p.dir, "filescomfs-write-*")
+	edit, err := createWorkingCopy(p.dir)
 	if err != nil {
 		return err
 	}
@@ -329,6 +395,8 @@ func (p *pendingUploads) rewrite(recordedPath, path string, change func(*pending
 	if recordedPath == "" {
 		return true
 	}
+	p.recordMu.Lock()
+	defer p.recordMu.Unlock()
 	data, err := os.ReadFile(pendingRecordPath(recordedPath))
 	if errors.Is(err, os.ErrNotExist) {
 		return true
@@ -342,7 +410,20 @@ func (p *pendingUploads) rewrite(recordedPath, path string, change func(*pending
 		return false
 	}
 	change(&record)
-	return p.save(recordedPath, record)
+	return p.saveLocked(recordedPath, record)
+}
+
+// uploadStarts records that session's save starts uploading to storage that
+// may keep part of it if the upload is cut off.
+func (p *pendingUploads) uploadStarts(session *writeSession) {
+	session.mu.Lock()
+	started := session.uploadStarted
+	session.uploadStarted = true
+	recordedPath, path := session.recordedPath, session.path
+	session.mu.Unlock()
+	if !started {
+		p.rewrite(recordedPath, path, func(record *pendingRecord) { record.UploadStarted = true })
+	}
 }
 
 // recorded reports whether the save from workingCopyPath has its record.
@@ -533,6 +614,8 @@ func (p *pendingUploads) restoreOne(recordPath, workingCopyPath string) bool {
 		return !p.recover(recordPath, workingCopyPath)
 	}
 	session.baselineSize, session.baselineMtime = record.BaseSize, record.BaseMtime
+	session.uploadStarted = record.UploadStarted
+	session.waitingTransfer = p.fs.reportWaiting(session, record.Path, nil)
 	node := p.fs.vfs.getOrCreate(record.Path, nodeTypeFile)
 	node.writeMu.Lock()
 	previous := node.writeSession
@@ -631,6 +714,13 @@ func (p *pendingUploads) retryLater() {
 		p.mu.Unlock()
 		p.kick()
 	})
+}
+
+// stopped reports whether the mount stopped, so nothing here is tried again.
+func (p *pendingUploads) stopped() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.closed
 }
 
 func (p *pendingUploads) retry() {
@@ -778,6 +868,16 @@ func (fs *RemoteFs) keepBothIfChanged(ctx context.Context, node *fsNode, session
 	if !stored.IsDir() && !newFile && !baseMtime.IsZero() && stored.Size == baseSize && stored.ModTime().Equal(baseMtime) {
 		return "", nil
 	}
+	if !stored.IsDir() {
+		cutOff, err := fs.cutOffUpload(ctx, path, session, stored.Size)
+		if err != nil {
+			return "", err
+		}
+		if cutOff {
+			fs.log.Info("%v on the storage is part of this computer's version, whose upload was cut off, so it uploads there again", fs.remotePath(path))
+			return "", nil
+		}
+	}
 	copyPath, err := fs.freeNumberedPath(ctx, path)
 	if err != nil {
 		return "", err
@@ -787,6 +887,95 @@ func (fs *RemoteFs) keepBothIfChanged(ctx context.Context, node *fsNode, session
 	}
 	fs.log.Info("%v changed on the storage while this computer's version waited, which uploads as %v", fs.remotePath(path), fs.remotePath(copyPath))
 	return copyPath, nil
+}
+
+// maxCutOffZeros is how many zeros a cut off upload can end in: the piece that
+// was on its way to Azure Files, which takes at most 4 MiB at a time.
+const maxCutOffZeros = 4 * 1024 * 1024
+
+// cutOffUpload reports whether the storage's file at path, of storedSize bytes,
+// is what an earlier upload of session's save left there when it was cut off.
+// Storage that writes in place, such as FTP and SFTP, keeps the part that
+// arrived, with a time of its own. On Azure Files zeros can follow it. The
+// content tells it from someone else's change: the save starts with all of it,
+// except for those zeros, so uploading over it loses nothing.
+func (fs *RemoteFs) cutOffUpload(ctx context.Context, path string, session *writeSession, storedSize int64) (bool, error) {
+	session.mu.Lock()
+	started, saved, size := session.uploadStarted, session.workingCopy, session.currentSize
+	session.mu.Unlock()
+	if fs.providerBackend == nil || !started || saved == nil || storedSize > size {
+		return false, nil
+	}
+	same, read, err := fs.storageHasCutOff(ctx, path, io.NewSectionReader(saved, 0, size))
+	if err == nil && same && read != storedSize {
+		return fs.cutOffUploadEnded(ctx, path, storedSize, read)
+	}
+	if err == nil {
+		return same, nil
+	}
+	if ctx.Err() != nil || uploadWaitsForStorage(err) || files_sdk.IsRateLimited(err) {
+		return false, err
+	}
+	// The storage doesn't let this file be read, so it may be someone else's.
+	fs.log.Info("Can't compare %v on the storage with this computer's version: %v", fs.remotePath(path), err)
+	return false, nil
+}
+
+// cutOffUploadEnded is for a cut off upload at path that had storedSize bytes
+// when it was looked up and read bytes when it was read. The storage can still
+// be writing what it received before the upload was cut off. It returns an error
+// while the file grows, so the save is tried again once nothing writes there.
+func (fs *RemoteFs) cutOffUploadEnded(ctx context.Context, path string, storedSize, read int64) (bool, error) {
+	stored, err := fs.backend.find(files_sdk.FileFindParams{Path: fs.remotePath(path)}, files_sdk.WithContext(ctx))
+	if err != nil {
+		return false, err
+	}
+	switch stored.Size {
+	case read:
+		return true, nil
+	case storedSize:
+		// It isn't growing, the storage's size and content just don't agree.
+		return false, nil
+	}
+	return false, errors.New("the storage is still writing an earlier upload of it")
+}
+
+// storageHasCutOff reports whether the storage's file at path has the start of
+// saved, which can be all of it, and then only zeros, at most maxCutOffZeros of
+// them. It returns how much it read, and stops at the first byte that is neither.
+func (fs *RemoteFs) storageHasCutOff(ctx context.Context, path string, saved *io.SectionReader) (same bool, read int64, err error) {
+	stored, _, err := fs.providerBackend.Read(ctx, fs.remotePath(path))
+	if err != nil {
+		return false, 0, err
+	}
+	theirs, ours := make([]byte, cacheWriteSize), make([]byte, cacheWriteSize)
+	// The first ourBytes of the read ones are the save's.
+	ourBytes := int64(0)
+	for {
+		n, readErr := stored.Read(theirs)
+		if _, err := saved.ReadAt(ours[:n], read); err != nil && !errors.Is(err, io.EOF) {
+			_ = stored.Close()
+			return false, read, err
+		}
+		end := read + int64(n)
+		for ourBytes >= read && ourBytes < end && theirs[ourBytes-read] == ours[ourBytes-read] {
+			ourBytes++
+		}
+		rest := theirs[max(ourBytes-read, 0):n]
+		if end > saved.Size() || end-ourBytes > maxCutOffZeros || len(bytes.TrimLeft(rest, "\x00")) > 0 {
+			_ = stored.Close()
+			return false, read, nil
+		}
+		read = end
+		if readErr != nil {
+			// Some storage clients only report a lost connection when closed.
+			closeErr := stored.Close()
+			if !errors.Is(readErr, io.EOF) {
+				return false, read, readErr
+			}
+			return true, read, closeErr
+		}
+	}
 }
 
 // freeNumberedPath returns the first of path_2, path_3, and so on, keeping the
@@ -831,6 +1020,7 @@ func (fs *RemoteFs) moveWaitingSave(node *fsNode, session *writeSession, path, c
 		record.Path = copyPath
 		record.New = true
 		record.BaseSize, record.BaseMtime = 0, time.Time{}
+		record.UploadStarted = false
 	})
 	if moved {
 		// Not fs.rename: the lock and the offline keeping of path stay with
@@ -840,6 +1030,7 @@ func (fs *RemoteFs) moveWaitingSave(node *fsNode, session *writeSession, path, c
 		session.uploadPathFixed = false
 		session.remoteCommitted = false
 		session.baselineSize, session.baselineMtime = 0, time.Time{}
+		session.uploadStarted = false
 	}
 	session.mu.Unlock()
 	node.writeMu.Unlock()
@@ -864,7 +1055,8 @@ func (fs *RemoteFs) moveWaitingSave(node *fsNode, session *writeSession, path, c
 
 // close stops retrying as the mount stops. A retry under way is canceled and
 // waited for, and the working copies are closed: the next mount of the same
-// storage uploads the saves still waiting and removes the rest.
+// storage uploads the saves still waiting and removes the rest. The upload of a
+// file that was just saved goes on, see mountUploads.
 func (p *pendingUploads) close() {
 	p.mu.Lock()
 	p.closed = true
@@ -875,8 +1067,18 @@ func (p *pendingUploads) close() {
 	p.mu.Unlock()
 	p.cancel()
 	p.wg.Wait()
-	for _, node := range p.fs.vfs.writeSessionNodes() {
+	p.fs.closeWorkingCopies()
+}
+
+// closeWorkingCopies closes the working copies as the mount stops. An upload
+// under way reads its working copy through a handle of its own.
+func (fs *RemoteFs) closeWorkingCopies() {
+	for _, node := range fs.vfs.writeSessionNodes() {
 		if session := node.getWriteSession(); session != nil {
+			// The next mount shows the save again when it restores it.
+			if transfer := session.takeWaitingTransfer(); transfer != nil {
+				transfer.Canceled()
+			}
 			session.mu.Lock()
 			files := []*os.File{session.workingCopy, session.savedCopy}
 			session.workingCopy, session.savedCopy = nil, nil

@@ -56,6 +56,10 @@ const (
 	TransferStatusComplete     TransferStatus = "complete"
 	TransferStatusErrored      TransferStatus = "errored"
 	TransferStatusCanceled     TransferStatus = "canceled"
+	// TransferStatusWaiting is an upload kept on this computer until the
+	// storage can be reached. Later events with the same ID report how it goes
+	// on.
+	TransferStatusWaiting TransferStatus = "waiting"
 )
 
 // TransferEvent reports mounted folder upload and download lifecycle changes.

@@ -290,9 +290,15 @@ func (fs *RemoteFs) providerUploadedSize(path string, uploaded ProviderEntry, fa
 type progressReader struct {
 	reader   io.Reader
 	progress func(int64)
+	// stop, when set, ends the upload once it is canceled, also with storage
+	// clients that don't watch the upload's context, like FTP's.
+	stop context.Context
 }
 
 func (r *progressReader) Read(p []byte) (int, error) {
+	if r.stop != nil && r.stop.Err() != nil {
+		return 0, r.stop.Err()
+	}
 	n, err := r.reader.Read(p)
 	if n > 0 && r.progress != nil {
 		r.progress(int64(n))
@@ -474,6 +480,8 @@ func (fs *RemoteFs) Destroy() {
 
 	if fs.pending != nil {
 		fs.pending.close()
+	} else {
+		fs.closeWorkingCopies()
 	}
 	if fs.offline != nil {
 		fs.offline.close()
@@ -865,27 +873,39 @@ func (fs *RemoteFs) uploadForRename(src, dst string, replaced *fsNode) (waiting 
 	if fs.pending == nil {
 		return false, fs.uploadFile(src, dst)
 	}
+	var transfer *transferReporter
+	var uploadErr error
 	if fs.offline == nil || !fs.offline.unreachable() {
 		ctx, cancel := newAnswerContext(offlineRemoteTimeout)
-		err := fs.uploadFileContext(ctx, src, dst)
+		transfer, uploadErr = fs.uploadFileContext(ctx, src, dst)
 		cancel()
-		if err == nil || !uploadWaitsForStorage(err) {
-			return false, err
+		if uploadErr == nil {
+			return false, nil
+		}
+		if !uploadWaitsForStorage(uploadErr) {
+			transfer.Error(uploadErr, transferredBytesUnchanged)
+			return false, uploadErr
 		}
 		if fs.offline != nil {
 			fs.offline.markUnreachable()
 		}
 	}
-	return true, fs.saveForLater(src, dst, replaced)
+	if err := fs.saveForLater(src, dst, replaced, transfer); err != nil {
+		transfer.Error(uploadErr, transferredBytesUnchanged)
+		return true, err
+	}
+	return true, nil
 }
 
 // saveForLater makes a local file the save of dst that waits for the storage.
 // It replaces dst's earlier waiting save, or the delete of dst that waits. The
-// earlier save is dropped only once the new one is recorded.
-func (fs *RemoteFs) saveForLater(src, dst string, replaced *fsNode) error {
+// earlier save is dropped only once the new one is recorded. transfer is the
+// row of the upload that was just cut off, so the storage may have part of the
+// file, or nil when none ran.
+func (fs *RemoteFs) saveForLater(src, dst string, replaced *fsNode, transfer *transferReporter) error {
 	waitingDelete, deleteWaits := fs.pending.waitingDelete(dst)
 	stored := deleteWaits || (replaced != nil && !replaced.isUnmaterialized())
-	in, err := os.Open(src)
+	in, err := openLocalFile(src, os.O_RDONLY, 0)
 	if err != nil {
 		return err
 	}
@@ -906,6 +926,7 @@ func (fs *RemoteFs) saveForLater(src, dst string, replaced *fsNode) error {
 	session.currentSize = info.Size()
 	session.hydrated = true
 	session.dirty = true
+	session.uploadStarted = transfer != nil
 	if deleteWaits {
 		session.baselineSize, session.baselineMtime = waitingDelete.Size, waitingDelete.Mtime
 	} else if replaced != nil && stored {
@@ -938,7 +959,7 @@ func (fs *RemoteFs) saveForLater(src, dst string, replaced *fsNode) error {
 	} else {
 		node.markUnmaterialized()
 	}
-	node.writeSessionDeferUpload(!stored)
+	fs.deferUpload(node, session, dst, !stored, transfer)
 	fs.log.Info("Saved %v here, the upload waits for the storage", fs.remotePath(dst))
 	fs.pending.retryLater()
 	return nil
@@ -1066,6 +1087,7 @@ func (fs *RemoteFs) Rename(oldpath string, newpath string) (errc int) {
 			node.expireInfo()
 			session.mu.Unlock()
 			node.writeMu.Unlock()
+			fs.waitingMoved(session, newpath)
 			fs.dropReplacedSave(replaced, node)
 			return errc
 		}
@@ -1167,6 +1189,7 @@ func (fs *RemoteFs) Rename(oldpath string, newpath string) (errc int) {
 			session.mu.Unlock()
 			fs.pending.moved(recordedPath, newpath, mtime)
 		}
+		fs.waitingMoved(session, newpath)
 	}
 
 	return errc
@@ -1228,6 +1251,7 @@ func (fs *RemoteFs) moveSavesUnder(oldDir string, newDir string) {
 		if fs.pending != nil {
 			fs.pending.moved(recordedPath, newPath, mtime)
 		}
+		fs.waitingMoved(session, newPath)
 	}
 }
 
@@ -2005,7 +2029,7 @@ func (fs *RemoteFs) refreshReadCacheFromWorkingCopy(path string, session *writeS
 		return nil
 	}
 
-	cacheFile, err := os.Open(session.workingCopyPath)
+	cacheFile, err := openLocalFile(session.workingCopyPath, os.O_RDONLY, 0)
 	if err != nil {
 		return err
 	}
@@ -2019,7 +2043,7 @@ func (fs *RemoteFs) refreshReadCacheFromFile(path string, filePath string, size 
 		return nil
 	}
 
-	cacheFile, err := os.Open(filePath)
+	cacheFile, err := openLocalFile(filePath, os.O_RDONLY, 0)
 	if err != nil {
 		return err
 	}
@@ -2152,7 +2176,7 @@ func (fs *RemoteFs) flushWriteSession(path string, node *fsNode, fh uint64) (err
 			session.mu.Lock()
 			session.uploadGeneration = session.generation
 			session.mu.Unlock()
-			node.writeSessionDeferUpload(newFile)
+			fs.deferUpload(node, session, path, newFile, nil)
 			if unreachable {
 				fs.pending.retryLater()
 			} else if closed {
@@ -2216,10 +2240,16 @@ func (fs *RemoteFs) finalizeUploadFromWorkingCopy(parent context.Context, path s
 	fs.log.Info("Starting upload from working copy: %v (%v)", remotePath, localPath)
 	fs.logWriteSessionMilestone(path, "upload_finalize_started", fh, session, "")
 	sessionSnapshot := session.snapshot()
-	transfer := fs.newTransferReporter(events.TransferDirectionUpload, path, sessionSnapshot.currentSize)
+	// A save that waited for the storage goes on with its row.
+	transfer := session.takeWaitingTransfer()
+	if transfer == nil {
+		transfer = fs.newTransferReporter(events.TransferDirectionUpload, path, sessionSnapshot.currentSize)
+	} else {
+		transfer.setFile(localPath, remotePath, sessionSnapshot.currentSize)
+	}
 	transfer.Queued()
 
-	reader, err := os.Open(session.workingCopyPath)
+	reader, err := openLocalFile(session.workingCopyPath, os.O_RDONLY, 0)
 	if err != nil {
 		fs.logWriteSessionMilestone(path, "upload_open_working_copy_failed", fh, session, "err=%q", err.Error())
 		transfer.Error(err, transferredBytesUnchanged)
@@ -2231,6 +2261,9 @@ func (fs *RemoteFs) finalizeUploadFromWorkingCopy(parent context.Context, path s
 
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
+	if fs.pending != nil {
+		defer fs.pending.uploads.begin(cancel)()
+	}
 
 	if _, ok := node.writeSessionStartUpload(cancel, transfer); !ok {
 		err := fmt.Errorf("write session missing for %s", path)
@@ -2267,20 +2300,28 @@ func (fs *RemoteFs) finalizeUploadFromWorkingCopy(parent context.Context, path s
 			uploadLogMessage(err),
 		)
 		fs.logWriteSessionMilestone(path, "upload_failed", fh, session, "err=%q class=%s mapped_errc=%d mapped_errno=%s message=%q", err.Error(), class, mappedErrc, formatFuseErrno(mappedErrc), uploadLogMessage(err))
-		transfer.Error(err, transferredBytesUnchanged)
+		if fs.pending != nil && fs.pending.uploads.takenOver() && fs.pending.recorded(workingCopyPath) {
+			// The next mount of the storage uploads this save and shows it, so
+			// it isn't lost and the close doesn't fail.
+			fs.log.Info("Upload of %v (%v) stopped, the next mount uploads it", remotePath, localPath)
+			node.writeSessionDeferUpload(node.isUnmaterialized(), nil)
+			transfer.Canceled()
+			return
+		}
 		canceled := errors.Is(err, context.Canceled)
 		if fs.pending != nil && !canceled && uploadWaitsForStorage(err) && fs.pending.recorded(workingCopyPath) {
 			// The save stays on this computer and is uploaded when the storage
 			// can be reached again. Without its record a restart would lose it,
 			// so it fails like any upload instead.
 			fs.log.Info("Upload of %v (%v) will be retried when the storage can be reached", remotePath, localPath)
-			node.writeSessionDeferUpload(node.isUnmaterialized())
+			fs.deferUpload(node, session, path, node.isUnmaterialized(), transfer)
 			if fs.offline != nil && offlineFallbackAllowed(err) {
 				fs.offline.markUnreachable()
 			}
 			fs.pending.retryLater()
 			return
 		}
+		transfer.Error(err, transferredBytesUnchanged)
 		session.mu.Lock()
 		acknowledged := session.uploadDeferred
 		session.mu.Unlock()
@@ -2337,6 +2378,7 @@ func (fs *RemoteFs) finalizeUploadFromWorkingCopy(parent context.Context, path s
 	// The storage now has this version, which a later save or delete of the
 	// file starts from.
 	session.baselineSize, session.baselineMtime = uploaded.size, uploaded.modTime
+	session.uploadStarted = false
 	// A close that stopped waiting for this upload left the session for it,
 	// and a retry clears its own.
 	acknowledged := session.uploadDeferred && !session.retrying
@@ -2415,11 +2457,16 @@ func (fs *RemoteFs) uploadWorkingCopyToProvider(ctx context.Context, node *fsNod
 		if captured, _ := node.captureUploadPathAndRef(); captured != "" {
 			path = captured
 		}
-		writeReader = &progressReader{
+		progress := &progressReader{
 			reader:   reader,
 			progress: answeredProgress(ctx, fs.uploadProgressFunc(node)),
 		}
+		writeReader = progress
 		ctx = context.WithValue(ctx, uploadSendingKey{}, node.writeSessionRecordActivity)
+		if session := node.getWriteSession(); session != nil && fs.pending != nil {
+			fs.pending.uploadStarts(session)
+			progress.stop = fs.pending.uploads.ctx
+		}
 	}
 	remotePath := fs.remotePath(path)
 	entry, err := fs.providerBackend.Write(ctx, remotePath, writeReader, fileInfo.Size(), mtime)
@@ -2704,22 +2751,26 @@ func (fs *RemoteFs) uploadProgressFuncWithTransfer(node *fsNode, transfer *trans
 // this is a convenience method for uploading a file from the local file system to the remote backend
 // for use by the Rename operation when moving a file from the LocalFs to the RemoteFs.
 func (fs *RemoteFs) uploadFile(src, dst string) error {
-	return fs.uploadFileContext(context.Background(), src, dst)
+	transfer, err := fs.uploadFileContext(context.Background(), src, dst)
+	transfer.Error(err, transferredBytesUnchanged)
+	return err
 }
 
-func (fs *RemoteFs) uploadFileContext(parent context.Context, src, dst string) error {
+// uploadFileContext returns the row of the upload. The caller ends the row of
+// an upload that failed, which may wait for the storage instead.
+func (fs *RemoteFs) uploadFileContext(parent context.Context, src, dst string) (*transferReporter, error) {
 	fs.log.Debug("Uploading file: %v to %v", src, dst)
 
-	uploadFile, err := os.Open(src)
+	uploadFile, err := openLocalFile(src, os.O_RDONLY, 0)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer uploadFile.Close()
 
 	// Get file info for size and mtime
 	fileInfo, err := uploadFile.Stat()
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	localPath, remotePath := fs.paths(dst)
@@ -2744,8 +2795,7 @@ func (fs *RemoteFs) uploadFileContext(parent context.Context, src, dst string) e
 			if !errors.Is(err, context.Canceled) && !files_sdk.IsNotExist(err) {
 				fs.logUploadFailure("Error uploading file during rename", remotePath, localPath, err)
 			}
-			transfer.Error(err, transferredBytesUnchanged)
-			return err
+			return transfer, err
 		}
 
 		modTime := uploaded.ModTime
@@ -2769,14 +2819,14 @@ func (fs *RemoteFs) uploadFileContext(parent context.Context, src, dst string) e
 			modTime:      modTime,
 			creationTime: node.info.creationTime,
 		})
-		return nil
+		return transfer, nil
 	}
 
 	// Open an independent file handle so cache population can read sequentially
 	// in parallel while the SDK upload uses the seekable reader above.
-	cacheFile, err := os.Open(src)
+	cacheFile, err := openLocalFile(src, os.O_RDONLY, 0)
 	if err != nil {
-		return err
+		return transfer, err
 	}
 	defer cacheFile.Close()
 
@@ -2850,8 +2900,7 @@ func (fs *RemoteFs) uploadFileContext(parent context.Context, src, dst string) e
 		if !errors.Is(uploadResult.err, context.Canceled) && !files_sdk.IsNotExist(uploadResult.err) {
 			fs.logUploadFailure("Error uploading file during rename", remotePath, localPath, uploadResult.err)
 		}
-		transfer.Error(uploadResult.err, transferredBytesUnchanged)
-		return uploadResult.err
+		return transfer, uploadResult.err
 	}
 	if cacheErr == nil {
 		if err := fs.commitCacheEntryFromPartial(dst, dst, cacheEntryMetadata(dst, uploadResult.metadata.size, uploadResult.metadata.modTime), false); err != nil {
@@ -2871,7 +2920,7 @@ func (fs *RemoteFs) uploadFileContext(parent context.Context, src, dst string) e
 		creationTime: node.info.creationTime,
 	})
 
-	return nil
+	return transfer, nil
 }
 
 func (fs *RemoteFs) commitCacheEntryFromPartial(srcPath string, dstPath string, meta cache.EntryMetadata, deleteSource bool) error {
