@@ -108,7 +108,8 @@ Parameters, `files_sdk.PartnerCreateParams`:
 | `AllowUserCreation` | `*bool` | `allow_user_creation` | no | Allow Partner Admins to create users. |
 | `CcEmailsToResponsibleParty` | `*bool` | `cc_emails_to_responsible_party` | no | When `true`, the responsible User or Group receives eligible email copies for Partner Users without their own Responsible Party. Welcome emails trigger a separate onboarding notice. Password recovery links, email verification codes, and signed export links go only to the primary email address. |
 | `Notes` | `string` | `notes` | no | Notes about this Partner. |
-| `PartnerChannelTemplateId` | `int64` | `partner_channel_template_id` | no | ID of the Partner Channel Template assigned to this Partner. |
+| `PartnerChannelTemplateId` | `int64` | `partner_channel_template_id` | no | First assigned Partner Channel Template ID, for compatibility. Use partner_channel_template_ids for all assignments. Writing this field replaces all assignments with this one Template; null removes all assignments. The list takes precedence when both fields are provided. |
+| `PartnerChannelTemplateIds` | `[]int64` | `partner_channel_template_ids` | no | IDs of Partner Channel Templates assigned to this Partner, in the same Site and Workspace. Providing this replaces all assignments; an empty array removes all assignments. Each Template maintains its own Channel. Unassigned Channels remain in place as manually managed Channels. |
 | `ResponsibleGroupId` | `int64` | `responsible_group_id` | no | ID of the Group responsible for this Partner. |
 | `ResponsibleUserId` | `int64` | `responsible_user_id` | no | ID of the User responsible for this Partner. |
 | `ShowPartnerChannelHomePage` | `*bool` | `show_partner_channel_home_page` | no | Show Partner users a simplified home page built from this Partner's Channels. |
@@ -159,7 +160,8 @@ Parameters, `files_sdk.PartnerUpdateParams`:
 | `AllowUserCreation` | `*bool` | `allow_user_creation` | no | Allow Partner Admins to create users. |
 | `CcEmailsToResponsibleParty` | `*bool` | `cc_emails_to_responsible_party` | no | When `true`, the responsible User or Group receives eligible email copies for Partner Users without their own Responsible Party. Welcome emails trigger a separate onboarding notice. Password recovery links, email verification codes, and signed export links go only to the primary email address. |
 | `Notes` | `string` | `notes` | no | Notes about this Partner. |
-| `PartnerChannelTemplateId` | `int64` | `partner_channel_template_id` | no | ID of the Partner Channel Template assigned to this Partner. |
+| `PartnerChannelTemplateId` | `int64` | `partner_channel_template_id` | no | First assigned Partner Channel Template ID, for compatibility. Use partner_channel_template_ids for all assignments. Writing this field replaces all assignments with this one Template; null removes all assignments. The list takes precedence when both fields are provided. |
+| `PartnerChannelTemplateIds` | `[]int64` | `partner_channel_template_ids` | no | IDs of Partner Channel Templates assigned to this Partner, in the same Site and Workspace. Providing this replaces all assignments; an empty array removes all assignments. Each Template maintains its own Channel. Unassigned Channels remain in place as manually managed Channels. |
 | `ResponsibleGroupId` | `int64` | `responsible_group_id` | no | ID of the Group responsible for this Partner. |
 | `ResponsibleUserId` | `int64` | `responsible_user_id` | no | ID of the User responsible for this Partner. |
 | `ShowPartnerChannelHomePage` | `*bool` | `show_partner_channel_home_page` | no | Show Partner users a simplified home page built from this Partner's Channels. |
@@ -239,7 +241,8 @@ if err != nil {
 | `Name` | `string` | `name` | The name of the Partner. |
 | `Notes` | `string` | `notes` | Notes about this Partner. |
 | `PartnerAdminIds` | `[]int64` | `partner_admin_ids` | Array of User IDs that are Partner Admins for this Partner. |
-| `PartnerChannelTemplateId` | `int64` | `partner_channel_template_id` | ID of the Partner Channel Template assigned to this Partner. |
+| `PartnerChannelTemplateId` | `int64` | `partner_channel_template_id` | First assigned Partner Channel Template ID, for compatibility. Use partner_channel_template_ids for all assignments. Writing this field replaces all assignments with this one Template; null removes all assignments. The list takes precedence when both fields are provided. |
+| `PartnerChannelTemplateIds` | `[]int64` | `partner_channel_template_ids` | IDs of Partner Channel Templates assigned to this Partner, in the same Site and Workspace. Providing this replaces all assignments; an empty array removes all assignments. Each Template maintains its own Channel. Unassigned Channels remain in place as manually managed Channels. |
 | `PartnershipRole` | `string` | `partnership_role` | This site's role for this Partner in Connected Sites relationships. `host` is a Partner this site configured. `guest` is a Partner created by approving another site's connection request; it has no root folder and cannot hold users, permissions, or Partner Channels, or host a connection. `host_and_guest` is a configured Partner that is also the guest side of a connection. Promote a `guest` Partner by setting this to `host_and_guest` together with a `root_folder`. |
 | `ResponsibleGroupId` | `int64` | `responsible_group_id` | ID of the Group responsible for this Partner. |
 | `ResponsibleUserId` | `int64` | `responsible_user_id` | ID of the User responsible for this Partner. |

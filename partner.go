@@ -34,8 +34,10 @@ type Partner struct {
 	Notes string `json:"notes,omitempty" path:"notes,omitempty" url:"notes,omitempty"`
 	// Array of User IDs that are Partner Admins for this Partner.
 	PartnerAdminIds []int64 `json:"partner_admin_ids,omitempty" path:"partner_admin_ids,omitempty" url:"partner_admin_ids,omitempty"`
-	// ID of the Partner Channel Template assigned to this Partner.
+	// First assigned Partner Channel Template ID, for compatibility. Use partner_channel_template_ids for all assignments. Writing this field replaces all assignments with this one Template; null removes all assignments. The list takes precedence when both fields are provided.
 	PartnerChannelTemplateId int64 `json:"partner_channel_template_id,omitempty" path:"partner_channel_template_id,omitempty" url:"partner_channel_template_id,omitempty"`
+	// IDs of Partner Channel Templates assigned to this Partner, in the same Site and Workspace. Providing this replaces all assignments; an empty array removes all assignments. Each Template maintains its own Channel. Unassigned Channels remain in place as manually managed Channels.
+	PartnerChannelTemplateIds []int64 `json:"partner_channel_template_ids,omitempty" path:"partner_channel_template_ids,omitempty" url:"partner_channel_template_ids,omitempty"`
 	// This site's role for this Partner in Connected Sites relationships. `host` is a Partner this site configured. `guest` is a Partner created by approving another site's connection request; it has no root folder and cannot hold users, permissions, or Partner Channels, or host a connection. `host_and_guest` is a configured Partner that is also the guest side of a connection. Promote a `guest` Partner by setting this to `host_and_guest` together with a `root_folder`.
 	PartnershipRole string `json:"partnership_role,omitempty" path:"partnership_role,omitempty" url:"partnership_role,omitempty"`
 	// ID of the Group responsible for this Partner.
@@ -112,8 +114,10 @@ type PartnerCreateParams struct {
 	CcEmailsToResponsibleParty *bool `url:"cc_emails_to_responsible_party,omitempty" json:"cc_emails_to_responsible_party,omitempty" path:"cc_emails_to_responsible_party"`
 	// Notes about this Partner.
 	Notes string `url:"notes,omitempty" json:"notes,omitempty" path:"notes"`
-	// ID of the Partner Channel Template assigned to this Partner.
+	// First assigned Partner Channel Template ID, for compatibility. Use partner_channel_template_ids for all assignments. Writing this field replaces all assignments with this one Template; null removes all assignments. The list takes precedence when both fields are provided.
 	PartnerChannelTemplateId int64 `url:"partner_channel_template_id,omitempty" json:"partner_channel_template_id,omitempty" path:"partner_channel_template_id"`
+	// IDs of Partner Channel Templates assigned to this Partner, in the same Site and Workspace. Providing this replaces all assignments; an empty array removes all assignments. Each Template maintains its own Channel. Unassigned Channels remain in place as manually managed Channels.
+	PartnerChannelTemplateIds []int64 `url:"partner_channel_template_ids,omitempty" json:"partner_channel_template_ids,omitempty" path:"partner_channel_template_ids"`
 	// ID of the Group responsible for this Partner.
 	ResponsibleGroupId int64 `url:"responsible_group_id,omitempty" json:"responsible_group_id,omitempty" path:"responsible_group_id"`
 	// ID of the User responsible for this Partner.
@@ -150,8 +154,10 @@ type PartnerUpdateParams struct {
 	CcEmailsToResponsibleParty *bool `url:"cc_emails_to_responsible_party,omitempty" json:"cc_emails_to_responsible_party,omitempty" path:"cc_emails_to_responsible_party"`
 	// Notes about this Partner.
 	Notes string `url:"notes,omitempty" json:"notes,omitempty" path:"notes"`
-	// ID of the Partner Channel Template assigned to this Partner.
+	// First assigned Partner Channel Template ID, for compatibility. Use partner_channel_template_ids for all assignments. Writing this field replaces all assignments with this one Template; null removes all assignments. The list takes precedence when both fields are provided.
 	PartnerChannelTemplateId int64 `url:"partner_channel_template_id,omitempty" json:"partner_channel_template_id,omitempty" path:"partner_channel_template_id"`
+	// IDs of Partner Channel Templates assigned to this Partner, in the same Site and Workspace. Providing this replaces all assignments; an empty array removes all assignments. Each Template maintains its own Channel. Unassigned Channels remain in place as manually managed Channels.
+	PartnerChannelTemplateIds []int64 `url:"partner_channel_template_ids,omitempty" json:"partner_channel_template_ids,omitempty" path:"partner_channel_template_ids"`
 	// ID of the Group responsible for this Partner.
 	ResponsibleGroupId int64 `url:"responsible_group_id,omitempty" json:"responsible_group_id,omitempty" path:"responsible_group_id"`
 	// ID of the User responsible for this Partner.
