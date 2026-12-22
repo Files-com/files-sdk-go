@@ -14,7 +14,7 @@ type RemoteServer struct {
 	Disabled *bool `json:"disabled,omitempty" path:"disabled,omitempty" url:"disabled,omitempty"`
 	// Type of authentication method to use.
 	AuthenticationMethod string `json:"authentication_method,omitempty" path:"authentication_method,omitempty" url:"authentication_method,omitempty"`
-	// Hostname or IP address. For Agent Remote Servers, the Agent reports the hostname it connects from at each registration, replacing the stored value. This field is not included in the generated Agent configuration file. Setting it on Create or Update does not change the running Agent.
+	// Hostname or IP address. For Agent Remote Servers, the Agent reports the hostname it connects from at each registration, replacing the stored value. This field is not included in the generated Agent configuration file. Setting it on Create or Update does not change the running Agent. Except for Agent Remote Servers, changing this clears any saved credentials that are not provided with the change.
 	Hostname string `json:"hostname,omitempty" path:"hostname,omitempty" url:"hostname,omitempty"`
 	// Initial home folder on remote server.
 	RemoteHomePath string `json:"remote_home_path,omitempty" path:"remote_home_path,omitempty" url:"remote_home_path,omitempty"`
@@ -106,23 +106,23 @@ type RemoteServer struct {
 	SharepointAppCredentialType string `json:"sharepoint_app_credential_type,omitempty" path:"sharepoint_app_credential_type,omitempty" url:"sharepoint_app_credential_type,omitempty"`
 	// SharePoint: Site URL to scope app-only authentication to a single site. Leave blank to browse all sites.
 	SharepointSiteUrl string `json:"sharepoint_site_url,omitempty" path:"sharepoint_site_url,omitempty" url:"sharepoint_site_url,omitempty"`
-	// Azure Blob Storage: Account name.
+	// Azure Blob Storage: Account name. Changing this clears any saved credentials that are not provided with the change.
 	AzureBlobStorageAccount string `json:"azure_blob_storage_account,omitempty" path:"azure_blob_storage_account,omitempty" url:"azure_blob_storage_account,omitempty"`
 	// Azure Blob Storage: Container name.
 	AzureBlobStorageContainer string `json:"azure_blob_storage_container,omitempty" path:"azure_blob_storage_container,omitempty" url:"azure_blob_storage_container,omitempty"`
 	// Azure Blob Storage: Does the storage account has hierarchical namespace feature enabled?
 	AzureBlobStorageHierarchicalNamespace *bool `json:"azure_blob_storage_hierarchical_namespace,omitempty" path:"azure_blob_storage_hierarchical_namespace,omitempty" url:"azure_blob_storage_hierarchical_namespace,omitempty"`
-	// Azure Blob Storage: Custom DNS suffix.
+	// Azure Blob Storage: Custom DNS suffix. Changing this clears any saved credentials that are not provided with the change.
 	AzureBlobStorageDnsSuffix string `json:"azure_blob_storage_dns_suffix,omitempty" path:"azure_blob_storage_dns_suffix,omitempty" url:"azure_blob_storage_dns_suffix,omitempty"`
-	// Azure Files: Storage Account name.
+	// Azure Files: Storage Account name. Changing this clears any saved credentials that are not provided with the change.
 	AzureFilesStorageAccount string `json:"azure_files_storage_account,omitempty" path:"azure_files_storage_account,omitempty" url:"azure_files_storage_account,omitempty"`
 	// Azure Files: Storage Share name.
 	AzureFilesStorageShareName string `json:"azure_files_storage_share_name,omitempty" path:"azure_files_storage_share_name,omitempty" url:"azure_files_storage_share_name,omitempty"`
-	// Azure Files: Custom DNS suffix.
+	// Azure Files: Custom DNS suffix. Changing this clears any saved credentials that are not provided with the change.
 	AzureFilesStorageDnsSuffix string `json:"azure_files_storage_dns_suffix,omitempty" path:"azure_files_storage_dns_suffix,omitempty" url:"azure_files_storage_dns_suffix,omitempty"`
 	// S3-compatible: Bucket name.
 	S3CompatibleBucket string `json:"s3_compatible_bucket,omitempty" path:"s3_compatible_bucket,omitempty" url:"s3_compatible_bucket,omitempty"`
-	// S3-compatible: endpoint.
+	// S3-compatible: endpoint. Changing this clears any saved credentials that are not provided with the change.
 	S3CompatibleEndpoint string `json:"s3_compatible_endpoint,omitempty" path:"s3_compatible_endpoint,omitempty" url:"s3_compatible_endpoint,omitempty"`
 	// S3-compatible: region.
 	S3CompatibleRegion string `json:"s3_compatible_region,omitempty" path:"s3_compatible_region,omitempty" url:"s3_compatible_region,omitempty"`
@@ -150,7 +150,7 @@ type RemoteServer struct {
 	FilesAgentSupportsPushUpdates *bool `json:"files_agent_supports_push_updates,omitempty" path:"files_agent_supports_push_updates,omitempty" url:"files_agent_supports_push_updates,omitempty"`
 	// Whether the Files Agent Proxy recently validated a direct transfer connection. `true` means a direct connection was recently validated (actual availability can vary by client network), `false` means direct transfers are enabled but not currently available, and `null` means direct transfers are disabled or unsupported. Only provided for a connected Files Agent when showing a single Remote Server.
 	DirectTransferAvailable *bool `json:"direct_transfer_available,omitempty" path:"direct_transfer_available,omitempty" url:"direct_transfer_available,omitempty"`
-	// Route traffic to outbound on a files-agent.
+	// Route traffic to outbound on a files-agent. Changing this clears any saved credentials that are not provided with the change. OAuth accounts must be reconnected after the change is saved.
 	OutboundAgentId int64 `json:"outbound_agent_id,omitempty" path:"outbound_agent_id,omitempty" url:"outbound_agent_id,omitempty"`
 	// Filebase: Bucket name.
 	FilebaseBucket string `json:"filebase_bucket,omitempty" path:"filebase_bucket,omitempty" url:"filebase_bucket,omitempty"`
@@ -162,7 +162,7 @@ type RemoteServer struct {
 	CloudflareBucket string `json:"cloudflare_bucket,omitempty" path:"cloudflare_bucket,omitempty" url:"cloudflare_bucket,omitempty"`
 	// Cloudflare: Access Key.
 	CloudflareAccessKey string `json:"cloudflare_access_key,omitempty" path:"cloudflare_access_key,omitempty" url:"cloudflare_access_key,omitempty"`
-	// Cloudflare: endpoint.
+	// Cloudflare: endpoint. Changing this clears any saved credentials that are not provided with the change.
 	CloudflareEndpoint string `json:"cloudflare_endpoint,omitempty" path:"cloudflare_endpoint,omitempty" url:"cloudflare_endpoint,omitempty"`
 	// Dropbox: If true, list Team folders in root?
 	DropboxTeams *bool `json:"dropbox_teams,omitempty" path:"dropbox_teams,omitempty" url:"dropbox_teams,omitempty"`
@@ -454,17 +454,17 @@ type RemoteServerCreateParams struct {
 	AllowRelativePaths *bool `url:"allow_relative_paths,omitempty" json:"allow_relative_paths,omitempty" path:"allow_relative_paths"`
 	// AWS Access Key.
 	AwsAccessKey string `url:"aws_access_key,omitempty" json:"aws_access_key,omitempty" path:"aws_access_key"`
-	// Azure Blob Storage: Account name.
+	// Azure Blob Storage: Account name. Changing this clears any saved credentials that are not provided with the change.
 	AzureBlobStorageAccount string `url:"azure_blob_storage_account,omitempty" json:"azure_blob_storage_account,omitempty" path:"azure_blob_storage_account"`
 	// Azure Blob Storage: Container name.
 	AzureBlobStorageContainer string `url:"azure_blob_storage_container,omitempty" json:"azure_blob_storage_container,omitempty" path:"azure_blob_storage_container"`
-	// Azure Blob Storage: Custom DNS suffix.
+	// Azure Blob Storage: Custom DNS suffix. Changing this clears any saved credentials that are not provided with the change.
 	AzureBlobStorageDnsSuffix string `url:"azure_blob_storage_dns_suffix,omitempty" json:"azure_blob_storage_dns_suffix,omitempty" path:"azure_blob_storage_dns_suffix"`
 	// Azure Blob Storage: Does the storage account has hierarchical namespace feature enabled?
 	AzureBlobStorageHierarchicalNamespace *bool `url:"azure_blob_storage_hierarchical_namespace,omitempty" json:"azure_blob_storage_hierarchical_namespace,omitempty" path:"azure_blob_storage_hierarchical_namespace"`
-	// Azure Files: Storage Account name.
+	// Azure Files: Storage Account name. Changing this clears any saved credentials that are not provided with the change.
 	AzureFilesStorageAccount string `url:"azure_files_storage_account,omitempty" json:"azure_files_storage_account,omitempty" path:"azure_files_storage_account"`
-	// Azure Files: Custom DNS suffix.
+	// Azure Files: Custom DNS suffix. Changing this clears any saved credentials that are not provided with the change.
 	AzureFilesStorageDnsSuffix string `url:"azure_files_storage_dns_suffix,omitempty" json:"azure_files_storage_dns_suffix,omitempty" path:"azure_files_storage_dns_suffix"`
 	// Azure Files: Storage Share name.
 	AzureFilesStorageShareName string `url:"azure_files_storage_share_name,omitempty" json:"azure_files_storage_share_name,omitempty" path:"azure_files_storage_share_name"`
@@ -478,7 +478,7 @@ type RemoteServerCreateParams struct {
 	CloudflareAccessKey string `url:"cloudflare_access_key,omitempty" json:"cloudflare_access_key,omitempty" path:"cloudflare_access_key"`
 	// Cloudflare: Bucket name.
 	CloudflareBucket string `url:"cloudflare_bucket,omitempty" json:"cloudflare_bucket,omitempty" path:"cloudflare_bucket"`
-	// Cloudflare: endpoint.
+	// Cloudflare: endpoint. Changing this clears any saved credentials that are not provided with the change.
 	CloudflareEndpoint string `url:"cloudflare_endpoint,omitempty" json:"cloudflare_endpoint,omitempty" path:"cloudflare_endpoint"`
 	// Internal description for your reference.
 	Description string `url:"description,omitempty" json:"description,omitempty" path:"description"`
@@ -498,7 +498,7 @@ type RemoteServerCreateParams struct {
 	FilesAgentRoot string `url:"files_agent_root,omitempty" json:"files_agent_root,omitempty" path:"files_agent_root"`
 	// Files.com Agent version reported by the Agent at each registration, replacing the stored value. This field is not included in the generated Agent configuration file. Setting it on Create or Update does not update the running Agent.
 	FilesAgentVersion string `url:"files_agent_version,omitempty" json:"files_agent_version,omitempty" path:"files_agent_version"`
-	// Route traffic to outbound on a files-agent.
+	// Route traffic to outbound on a files-agent. Changing this clears any saved credentials that are not provided with the change. OAuth accounts must be reconnected after the change is saved.
 	OutboundAgentId int64 `url:"outbound_agent_id,omitempty" json:"outbound_agent_id,omitempty" path:"outbound_agent_id"`
 	// Custom Domain ID whose dedicated IP addresses are selected when this Remote Server uses dedicated IPs. Must be available to this Remote Server's workspace. Requires enable_dedicated_ips and cannot be combined with an outbound Agent. Set to null to use the site's default dedicated IPs.
 	CustomDomainId int64 `url:"custom_domain_id,omitempty" json:"custom_domain_id,omitempty" path:"custom_domain_id"`
@@ -512,7 +512,7 @@ type RemoteServerCreateParams struct {
 	GoogleCloudStorageProjectId string `url:"google_cloud_storage_project_id,omitempty" json:"google_cloud_storage_project_id,omitempty" path:"google_cloud_storage_project_id"`
 	// Google Cloud Storage: S3-compatible Access Key.
 	GoogleCloudStorageS3CompatibleAccessKey string `url:"google_cloud_storage_s3_compatible_access_key,omitempty" json:"google_cloud_storage_s3_compatible_access_key,omitempty" path:"google_cloud_storage_s3_compatible_access_key"`
-	// Hostname or IP address. For Agent Remote Servers, the Agent reports the hostname it connects from at each registration, replacing the stored value. This field is not included in the generated Agent configuration file. Setting it on Create or Update does not change the running Agent.
+	// Hostname or IP address. For Agent Remote Servers, the Agent reports the hostname it connects from at each registration, replacing the stored value. This field is not included in the generated Agent configuration file. Setting it on Create or Update does not change the running Agent. Except for Agent Remote Servers, changing this clears any saved credentials that are not provided with the change.
 	Hostname string `url:"hostname,omitempty" json:"hostname,omitempty" path:"hostname"`
 	// Linode: Access Key.
 	LinodeAccessKey string `url:"linode_access_key,omitempty" json:"linode_access_key,omitempty" path:"linode_access_key"`
@@ -544,7 +544,7 @@ type RemoteServerCreateParams struct {
 	S3CompatibleAccessKey string `url:"s3_compatible_access_key,omitempty" json:"s3_compatible_access_key,omitempty" path:"s3_compatible_access_key"`
 	// S3-compatible: Bucket name.
 	S3CompatibleBucket string `url:"s3_compatible_bucket,omitempty" json:"s3_compatible_bucket,omitempty" path:"s3_compatible_bucket"`
-	// S3-compatible: endpoint.
+	// S3-compatible: endpoint. Changing this clears any saved credentials that are not provided with the change.
 	S3CompatibleEndpoint string `url:"s3_compatible_endpoint,omitempty" json:"s3_compatible_endpoint,omitempty" path:"s3_compatible_endpoint"`
 	// S3-compatible: region.
 	S3CompatibleRegion string `url:"s3_compatible_region,omitempty" json:"s3_compatible_region,omitempty" path:"s3_compatible_region"`
@@ -640,17 +640,17 @@ type RemoteServerUpdateParams struct {
 	AllowRelativePaths *bool `url:"allow_relative_paths,omitempty" json:"allow_relative_paths,omitempty" path:"allow_relative_paths"`
 	// AWS Access Key.
 	AwsAccessKey string `url:"aws_access_key,omitempty" json:"aws_access_key,omitempty" path:"aws_access_key"`
-	// Azure Blob Storage: Account name.
+	// Azure Blob Storage: Account name. Changing this clears any saved credentials that are not provided with the change.
 	AzureBlobStorageAccount string `url:"azure_blob_storage_account,omitempty" json:"azure_blob_storage_account,omitempty" path:"azure_blob_storage_account"`
 	// Azure Blob Storage: Container name.
 	AzureBlobStorageContainer string `url:"azure_blob_storage_container,omitempty" json:"azure_blob_storage_container,omitempty" path:"azure_blob_storage_container"`
-	// Azure Blob Storage: Custom DNS suffix.
+	// Azure Blob Storage: Custom DNS suffix. Changing this clears any saved credentials that are not provided with the change.
 	AzureBlobStorageDnsSuffix string `url:"azure_blob_storage_dns_suffix,omitempty" json:"azure_blob_storage_dns_suffix,omitempty" path:"azure_blob_storage_dns_suffix"`
 	// Azure Blob Storage: Does the storage account has hierarchical namespace feature enabled?
 	AzureBlobStorageHierarchicalNamespace *bool `url:"azure_blob_storage_hierarchical_namespace,omitempty" json:"azure_blob_storage_hierarchical_namespace,omitempty" path:"azure_blob_storage_hierarchical_namespace"`
-	// Azure Files: Storage Account name.
+	// Azure Files: Storage Account name. Changing this clears any saved credentials that are not provided with the change.
 	AzureFilesStorageAccount string `url:"azure_files_storage_account,omitempty" json:"azure_files_storage_account,omitempty" path:"azure_files_storage_account"`
-	// Azure Files: Custom DNS suffix.
+	// Azure Files: Custom DNS suffix. Changing this clears any saved credentials that are not provided with the change.
 	AzureFilesStorageDnsSuffix string `url:"azure_files_storage_dns_suffix,omitempty" json:"azure_files_storage_dns_suffix,omitempty" path:"azure_files_storage_dns_suffix"`
 	// Azure Files: Storage Share name.
 	AzureFilesStorageShareName string `url:"azure_files_storage_share_name,omitempty" json:"azure_files_storage_share_name,omitempty" path:"azure_files_storage_share_name"`
@@ -664,7 +664,7 @@ type RemoteServerUpdateParams struct {
 	CloudflareAccessKey string `url:"cloudflare_access_key,omitempty" json:"cloudflare_access_key,omitempty" path:"cloudflare_access_key"`
 	// Cloudflare: Bucket name.
 	CloudflareBucket string `url:"cloudflare_bucket,omitempty" json:"cloudflare_bucket,omitempty" path:"cloudflare_bucket"`
-	// Cloudflare: endpoint.
+	// Cloudflare: endpoint. Changing this clears any saved credentials that are not provided with the change.
 	CloudflareEndpoint string `url:"cloudflare_endpoint,omitempty" json:"cloudflare_endpoint,omitempty" path:"cloudflare_endpoint"`
 	// Internal description for your reference.
 	Description string `url:"description,omitempty" json:"description,omitempty" path:"description"`
@@ -684,7 +684,7 @@ type RemoteServerUpdateParams struct {
 	FilesAgentRoot string `url:"files_agent_root,omitempty" json:"files_agent_root,omitempty" path:"files_agent_root"`
 	// Files.com Agent version reported by the Agent at each registration, replacing the stored value. This field is not included in the generated Agent configuration file. Setting it on Create or Update does not update the running Agent.
 	FilesAgentVersion string `url:"files_agent_version,omitempty" json:"files_agent_version,omitempty" path:"files_agent_version"`
-	// Route traffic to outbound on a files-agent.
+	// Route traffic to outbound on a files-agent. Changing this clears any saved credentials that are not provided with the change. OAuth accounts must be reconnected after the change is saved.
 	OutboundAgentId int64 `url:"outbound_agent_id,omitempty" json:"outbound_agent_id,omitempty" path:"outbound_agent_id"`
 	// Custom Domain ID whose dedicated IP addresses are selected when this Remote Server uses dedicated IPs. Must be available to this Remote Server's workspace. Requires enable_dedicated_ips and cannot be combined with an outbound Agent. Set to null to use the site's default dedicated IPs.
 	CustomDomainId int64 `url:"custom_domain_id,omitempty" json:"custom_domain_id,omitempty" path:"custom_domain_id"`
@@ -698,7 +698,7 @@ type RemoteServerUpdateParams struct {
 	GoogleCloudStorageProjectId string `url:"google_cloud_storage_project_id,omitempty" json:"google_cloud_storage_project_id,omitempty" path:"google_cloud_storage_project_id"`
 	// Google Cloud Storage: S3-compatible Access Key.
 	GoogleCloudStorageS3CompatibleAccessKey string `url:"google_cloud_storage_s3_compatible_access_key,omitempty" json:"google_cloud_storage_s3_compatible_access_key,omitempty" path:"google_cloud_storage_s3_compatible_access_key"`
-	// Hostname or IP address. For Agent Remote Servers, the Agent reports the hostname it connects from at each registration, replacing the stored value. This field is not included in the generated Agent configuration file. Setting it on Create or Update does not change the running Agent.
+	// Hostname or IP address. For Agent Remote Servers, the Agent reports the hostname it connects from at each registration, replacing the stored value. This field is not included in the generated Agent configuration file. Setting it on Create or Update does not change the running Agent. Except for Agent Remote Servers, changing this clears any saved credentials that are not provided with the change.
 	Hostname string `url:"hostname,omitempty" json:"hostname,omitempty" path:"hostname"`
 	// Linode: Access Key.
 	LinodeAccessKey string `url:"linode_access_key,omitempty" json:"linode_access_key,omitempty" path:"linode_access_key"`
@@ -730,7 +730,7 @@ type RemoteServerUpdateParams struct {
 	S3CompatibleAccessKey string `url:"s3_compatible_access_key,omitempty" json:"s3_compatible_access_key,omitempty" path:"s3_compatible_access_key"`
 	// S3-compatible: Bucket name.
 	S3CompatibleBucket string `url:"s3_compatible_bucket,omitempty" json:"s3_compatible_bucket,omitempty" path:"s3_compatible_bucket"`
-	// S3-compatible: endpoint.
+	// S3-compatible: endpoint. Changing this clears any saved credentials that are not provided with the change.
 	S3CompatibleEndpoint string `url:"s3_compatible_endpoint,omitempty" json:"s3_compatible_endpoint,omitempty" path:"s3_compatible_endpoint"`
 	// S3-compatible: region.
 	S3CompatibleRegion string `url:"s3_compatible_region,omitempty" json:"s3_compatible_region,omitempty" path:"s3_compatible_region"`

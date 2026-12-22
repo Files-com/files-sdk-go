@@ -110,7 +110,7 @@ Parameters, `files_sdk.As2PartnerCreateParams`:
 | `AdditionalHttpHeaders` | `interface{}` | `additional_http_headers` | no | Additional HTTP Headers for outgoing message sent to this partner. |
 | `As2StationId` | `int64` | `as2_station_id` | yes | ID of the AS2 Station associated with this partner. |
 | `Name` | `string` | `name` | yes | The partner's formal AS2 name. |
-| `Uri` | `string` | `uri` | yes | Public URI where we will send the AS2 messages (via HTTP/HTTPS). |
+| `Uri` | `string` | `uri` | yes | Public URI where we will send the AS2 messages (via HTTP/HTTPS). Changing this clears the saved HTTP Authentication password unless http_auth_password is provided with the change. |
 | `PublicCertificate` | `string` | `public_certificate` | no | Public certificate for AS2 Partner. Note: This is the certificate for AS2 message security, not a certificate used for HTTPS authentication. |
 | `Pkcs12` | `string` | `pkcs12` | no | Base64-encoded PKCS#12 (.pfx or .p12) file containing the partner's public certificate. Provide this instead of public_certificate. Any private key in the file is discarded. A public-only file must contain exactly one certificate. |
 | `Pkcs12Password` | `string` | `pkcs12_password` | no | Password for pkcs12. The file and password are used only for import; the extracted public certificate is stored as PEM. |
@@ -159,7 +159,7 @@ Parameters, `files_sdk.As2PartnerUpdateParams`:
 | `DefaultMimeType` | `string` | `default_mime_type` | no | Default mime type of the file attached to the encrypted message |
 | `AdditionalHttpHeaders` | `interface{}` | `additional_http_headers` | no | Additional HTTP Headers for outgoing message sent to this partner. |
 | `Name` | `string` | `name` | no | The partner's formal AS2 name. |
-| `Uri` | `string` | `uri` | no | Public URI where we will send the AS2 messages (via HTTP/HTTPS). |
+| `Uri` | `string` | `uri` | no | Public URI where we will send the AS2 messages (via HTTP/HTTPS). Changing this clears the saved HTTP Authentication password unless http_auth_password is provided with the change. |
 | `PublicCertificate` | `string` | `public_certificate` | no | Public certificate for AS2 Partner. Note: This is the certificate for AS2 message security, not a certificate used for HTTPS authentication. |
 | `Pkcs12` | `string` | `pkcs12` | no | Base64-encoded PKCS#12 (.pfx or .p12) file containing the partner's public certificate. Provide this instead of public_certificate. Any private key in the file is discarded. A public-only file must contain exactly one certificate. |
 | `Pkcs12Password` | `string` | `pkcs12_password` | no | Password for pkcs12. The file and password are used only for import; the extracted public certificate is stored as PEM. |
@@ -226,7 +226,7 @@ if err != nil {
 | `WorkspaceId` | `int64` | `workspace_id` | ID of the Workspace associated with this AS2 Partner. |
 | `As2StationId` | `int64` | `as2_station_id` | ID of the AS2 Station associated with this partner. |
 | `Name` | `string` | `name` | The partner's formal AS2 name. |
-| `Uri` | `string` | `uri` | Public URI where we will send the AS2 messages (via HTTP/HTTPS). |
+| `Uri` | `string` | `uri` | Public URI where we will send the AS2 messages (via HTTP/HTTPS). Changing this clears the saved HTTP Authentication password unless http_auth_password is provided with the change. |
 | `ServerCertificate` | `string` | `server_certificate` | Should we require that the remote HTTP server have a valid SSL Certificate for HTTPS? (This only applies to Outgoing AS2 message from Files.com to a Partner.) |
 | `HttpAuthUsername` | `string` | `http_auth_username` | Username to send to server for HTTP Authentication. |
 | `AdditionalHttpHeaders` | `interface{}` | `additional_http_headers` | Additional HTTP Headers for outgoing message sent to this partner. |

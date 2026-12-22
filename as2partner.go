@@ -16,7 +16,7 @@ type As2Partner struct {
 	As2StationId int64 `json:"as2_station_id,omitempty" path:"as2_station_id,omitempty" url:"as2_station_id,omitempty"`
 	// The partner's formal AS2 name.
 	Name string `json:"name,omitempty" path:"name,omitempty" url:"name,omitempty"`
-	// Public URI where we will send the AS2 messages (via HTTP/HTTPS).
+	// Public URI where we will send the AS2 messages (via HTTP/HTTPS). Changing this clears the saved HTTP Authentication password unless http_auth_password is provided with the change.
 	Uri string `json:"uri,omitempty" path:"uri,omitempty" url:"uri,omitempty"`
 	// Should we require that the remote HTTP server have a valid SSL Certificate for HTTPS? (This only applies to Outgoing AS2 message from Files.com to a Partner.).
 	ServerCertificate string `json:"server_certificate,omitempty" path:"server_certificate,omitempty" url:"server_certificate,omitempty"`
@@ -157,7 +157,7 @@ type As2PartnerCreateParams struct {
 	As2StationId int64 `url:"as2_station_id" json:"as2_station_id" path:"as2_station_id"`
 	// The partner's formal AS2 name. Required.
 	Name string `url:"name" json:"name" path:"name"`
-	// Public URI where we will send the AS2 messages (via HTTP/HTTPS). Required.
+	// Public URI where we will send the AS2 messages (via HTTP/HTTPS). Changing this clears the saved HTTP Authentication password unless http_auth_password is provided with the change. Required.
 	Uri string `url:"uri" json:"uri" path:"uri"`
 	// Public certificate for AS2 Partner. Note: This is the certificate for AS2 message security, not a certificate used for HTTPS authentication.
 	PublicCertificate string `url:"public_certificate,omitempty" json:"public_certificate,omitempty" path:"public_certificate"`
@@ -189,7 +189,7 @@ type As2PartnerUpdateParams struct {
 	AdditionalHttpHeaders interface{} `url:"additional_http_headers,omitempty" json:"additional_http_headers,omitempty" path:"additional_http_headers"`
 	// The partner's formal AS2 name.
 	Name string `url:"name,omitempty" json:"name,omitempty" path:"name"`
-	// Public URI where we will send the AS2 messages (via HTTP/HTTPS).
+	// Public URI where we will send the AS2 messages (via HTTP/HTTPS). Changing this clears the saved HTTP Authentication password unless http_auth_password is provided with the change.
 	Uri string `url:"uri,omitempty" json:"uri,omitempty" path:"uri"`
 	// Public certificate for AS2 Partner. Note: This is the certificate for AS2 message security, not a certificate used for HTTPS authentication.
 	PublicCertificate string `url:"public_certificate,omitempty" json:"public_certificate,omitempty" path:"public_certificate"`
