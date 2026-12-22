@@ -76,9 +76,9 @@ func (c *Client) DownloadToFile(params files_sdk.FileDownloadParams, filePath st
 }
 
 type DownloaderParams struct {
-	// Ignore gitignore formatted pattern
+	// Ignore gitignore formatted patterns, matched without regard to case or accents
 	Ignore []string
-	// Include gitignore formatted pattern
+	// Include gitignore formatted patterns, matched without regard to case or accents
 	Include       []string
 	RemotePath    string
 	RemoteFile    files_sdk.File

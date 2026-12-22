@@ -19,9 +19,7 @@ import (
 	"github.com/Files-com/files-sdk-go/v3/directory"
 	"github.com/Files-com/files-sdk-go/v3/file/manager"
 	"github.com/Files-com/files-sdk-go/v3/file/status"
-	"github.com/Files-com/files-sdk-go/v3/ignore"
 	"github.com/Files-com/files-sdk-go/v3/lib"
-	gitignore "github.com/sabhiram/go-gitignore"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1367,6 +1365,47 @@ func TestIgnoreDownload(t *testing.T) {
 			ignored:       false,
 		},
 		{
+			name:          "ignore matches a folder in another case",
+			path:          "Docs/a.txt",
+			ignorePattern: "docs/",
+			ignored:       true,
+		},
+		{
+			name:          "ignore matches a name with accents",
+			path:          "caf\u00e9.txt",
+			ignorePattern: "CAFE*",
+			ignored:       true,
+		},
+		{
+			name:           "include matches an extension in another case",
+			path:           "notes.txt",
+			includePattern: "*.TXT",
+			ignored:        false,
+		},
+		{
+			name:          "anchored ignore in another case stays anchored",
+			path:          "archive/Secrets/a.key",
+			ignorePattern: "/secrets/",
+			ignored:       false,
+		},
+		{
+			name:          "a full-width character in a pattern is literal",
+			path:          "\uff01draft.txt",
+			ignorePattern: "\uff01draft.txt",
+			ignored:       true,
+		},
+		{
+			name:          "a backslash before a letter matches that letter",
+			path:          "Secret.txt",
+			ignorePattern: `\Secret.txt`,
+			ignored:       true,
+		},
+		{
+			name:    "default patterns match exactly",
+			path:    "dbtmp-notes.txt",
+			ignored: false,
+		},
+		{
 			name:           "the downloaded folder itself is not filtered",
 			folder:         "projects/acme",
 			path:           "projects/acme",
@@ -1377,19 +1416,15 @@ func TestIgnoreDownload(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			var err error
-			var ignored, included *gitignore.GitIgnore
-			ignored, err = ignore.New(tc.ignorePattern)
-			if err != nil {
-				t.Error(err)
+			var ignored, included []string
+			if tc.ignorePattern != "" {
+				ignored = []string{tc.ignorePattern}
 			}
 			if tc.includePattern != "" {
-				included, err = ignore.New(tc.includePattern)
-				if err != nil {
-					t.Error(err)
-				}
+				included = []string{tc.includePattern}
 			}
-			job := &Job{Type: directory.Dir, RemotePath: tc.folder, LocalPath: t.TempDir(), Ignore: ignored, Include: included}
+			job := &Job{Type: directory.Dir, RemotePath: tc.folder, LocalPath: t.TempDir()}
+			require.NoError(t, job.setFilters(ignored, included))
 			destination, err := downloadDestination(job, files_sdk.File{Path: tc.path})
 			require.NoError(t, err)
 			downloadStatus := &DownloadStatus{remotePath: tc.path, destination: destination, localPath: destination.String()}

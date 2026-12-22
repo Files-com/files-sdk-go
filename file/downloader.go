@@ -14,11 +14,9 @@ import (
 	files_sdk "github.com/Files-com/files-sdk-go/v3"
 	"github.com/Files-com/files-sdk-go/v3/directory"
 	"github.com/Files-com/files-sdk-go/v3/file/status"
-	"github.com/Files-com/files-sdk-go/v3/ignore"
 	"github.com/Files-com/files-sdk-go/v3/lib"
 	"github.com/Files-com/files-sdk-go/v3/lib/direction"
 	"github.com/Files-com/files-sdk-go/v3/lib/keyvalue"
-	gitignore "github.com/sabhiram/go-gitignore"
 )
 
 func downloader(ctx context.Context, fileSys fs.FS, params DownloaderParams, opts ...files_sdk.RequestResponseOption) *Job {
@@ -124,11 +122,8 @@ func downloader(ctx context.Context, fileSys fs.FS, params DownloaderParams, opt
 			runSyncAfterEmptyFolders(job, params.SyncAfterActions, params.DryRun, params.config, opts...)
 		})
 
-		// ignore.New only returns an error if run on an unsupported OS
-		job.Ignore, _ = ignore.New(params.Ignore...)
-		if len(params.Include) > 0 {
-			job.Include, _ = ignore.New(params.Include...)
-		}
+		// setFilters only returns an error for the default patterns on an unsupported OS
+		_ = job.setFilters(params.Ignore, params.Include)
 
 		if localNameErr != nil {
 			addJobError(job, params, downloadPathError{localNameErr}, onComplete)
@@ -347,7 +342,7 @@ func ignoreDownloadJob(job *Job, downloadStatus *DownloadStatus) bool {
 	if reaches {
 		return true
 	}
-	return ignorePath(downloadFilterPath(job, downloadStatus), job.Ignore, job.Include)
+	return job.ignoresPath(downloadFilterPath(job, downloadStatus))
 }
 
 // downloadFilterPath is the path the ignore and include patterns match: the
@@ -358,20 +353,6 @@ func downloadFilterPath(job *Job, downloadStatus *DownloadStatus) string {
 		return path.Base(downloadStatus.RemotePath())
 	}
 	return filepath.ToSlash(downloadStatus.destination.name)
-}
-
-// ignorePath reports whether the ignore and include patterns leave out the
-// file at path. The path is relative to the folder being transferred, as in a
-// .gitignore, so "." is that folder itself, which the patterns never leave out.
-func ignorePath(path string, ignored, included *gitignore.GitIgnore) bool {
-	if path == "." {
-		return false
-	}
-	// if the ignore matches, or the include doesn't match, we skip the file
-	if (ignored != nil && ignored.MatchesPath(path)) || (included != nil && !included.MatchesPath(path)) {
-		return true
-	}
-	return false
 }
 
 func downloadFolderItem(ctx context.Context, signal chan *DownloadStatus, s *DownloadStatus) {

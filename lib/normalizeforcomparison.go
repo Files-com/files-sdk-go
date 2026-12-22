@@ -50,7 +50,12 @@ var comparisonMap = sync.OnceValue(func() map[rune]string {
 })
 
 func NormalizeForComparison(path string) string {
-	path = NormalizeAPIPath(path)
+	return FoldForComparison(NormalizeAPIPath(path))
+}
+
+// FoldForComparison applies the case and accent folding of
+// NormalizeForComparison and keeps separators and dot segments.
+func FoldForComparison(path string) string {
 	var result strings.Builder
 	result.Grow(len(path))
 	for _, scalar := range path {

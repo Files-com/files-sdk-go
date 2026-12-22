@@ -898,21 +898,24 @@ func Test_excludeFile(t *testing.T) {
 	})
 
 	t.Run("Ignore files", func(t *testing.T) {
-		job.Ignore, _ = ignore.New([]string{"*.css"}...)
+		require.NoError(t, job.setFilters([]string{"*.css"}, nil))
 		uploadStatus.filterPath = "main.css"
 		assert.True(excludeFile(uploadStatus, false))
 
 		uploadStatus.filterPath = "main.php"
 		assert.False(excludeFile(uploadStatus, false))
 
-		job.Ignore, _ = ignore.New([]string{"*.css", "*.php"}...)
+		require.NoError(t, job.setFilters([]string{"*.css", "*.php"}, nil))
 		uploadStatus.filterPath = "main.css"
 		assert.True(excludeFile(uploadStatus, false))
 
 		// Patterns are relative to the folder being uploaded, not to the local path.
-		job.Ignore, _ = ignore.New("/secrets/")
+		require.NoError(t, job.setFilters([]string{"/secrets/"}, nil))
 		uploadStatus.localPath = filepath.Join("site", "secrets", "a.key")
 		uploadStatus.filterPath = "secrets/a.key"
+		assert.True(excludeFile(uploadStatus, false))
+
+		uploadStatus.filterPath = "S\u00e9crets/a.key"
 		assert.True(excludeFile(uploadStatus, false))
 	})
 

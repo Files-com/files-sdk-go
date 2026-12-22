@@ -12,7 +12,6 @@ import (
 	files_sdk "github.com/Files-com/files-sdk-go/v3"
 	"github.com/Files-com/files-sdk-go/v3/directory"
 	"github.com/Files-com/files-sdk-go/v3/file/status"
-	"github.com/Files-com/files-sdk-go/v3/ignore"
 	"github.com/Files-com/files-sdk-go/v3/lib"
 	"github.com/Files-com/files-sdk-go/v3/lib/direction"
 )
@@ -74,8 +73,7 @@ func uploader(parentCtx context.Context, c Uploader, params UploaderParams, opts
 		if errorJob(job, metaFile, params.AdaptiveUploadStartup.validate()) {
 			return
 		}
-		var err error
-		if job.Ignore, err = ignore.New(params.Ignore...); errorJob(job, metaFile, err) {
+		if err := job.setFilters(params.Ignore, params.Include); errorJob(job, metaFile, err) {
 			return
 		}
 		if params.PriorJobCheckpoint != nil {
@@ -85,11 +83,6 @@ func uploader(parentCtx context.Context, c Uploader, params UploaderParams, opts
 			}
 		}
 
-		if len(params.Include) > 0 {
-			if job.Include, err = ignore.New(params.Include...); errorJob(job, metaFile, err) {
-				return
-			}
-		}
 		// Move everything into the path loop
 		if job.Type == directory.File {
 			params.LocalPaths = []string{params.LocalPath}
@@ -517,7 +510,7 @@ func excludeFile(uploadStatus *UploadStatus, incrementalUpdates bool) bool {
 		uploadStatus.Job().UpdateStatus(status.Ignored, uploadStatus, nil)
 		return true
 	}
-	if ignorePath(uploadStatus.filterPath, uploadStatus.Job().Ignore, uploadStatus.Job().Include) {
+	if uploadStatus.Job().ignoresPath(uploadStatus.filterPath) {
 		uploadStatus.Job().UpdateStatus(status.Ignored, uploadStatus, nil)
 		return true
 	}

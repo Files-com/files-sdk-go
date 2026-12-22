@@ -214,9 +214,9 @@ func (c *Client) UploadRetry(job Job, opts ...files_sdk.RequestResponseOption) *
 }
 
 type UploaderParams struct {
-	// Ignore gitignore formatted pattern
+	// Ignore gitignore formatted patterns, matched without regard to case or accents
 	Ignore []string
-	// Include gitignore formatted pattern
+	// Include gitignore formatted patterns, matched without regard to case or accents
 	Include []string
 	// Sync compare destination and only upload if different or non-existent.
 	Sync bool

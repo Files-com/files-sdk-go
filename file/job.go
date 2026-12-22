@@ -111,6 +111,7 @@ type Job struct {
 	Ignore         *ignore.GitIgnore
 	Include        *ignore.GitIgnore
 	CompletedPaths map[string]struct{}
+	defaultIgnore  bool
 	// pausedListings are the tokenized paused temporary downloads found in each
 	// stage directory this job has looked in, by file digest; see
 	// Job.tokenizedPausedTmpDownload.
