@@ -675,6 +675,8 @@ type UserDeleteParams struct {
 	Id int64 `url:"-,omitempty" json:"-,omitempty" path:"id"`
 	// Provide a User ID here to transfer ownership of certain resources such as Automations and Share Links (Bundles) to that new user.
 	NewOwnerId int64 `url:"new_owner_id,omitempty" json:"new_owner_id,omitempty" path:"new_owner_id"`
+	// If true, revokes all Share Links owned by the deleted user in every Workspace and Child Site, in the background. Cannot be used with `new_owner_id`.
+	RevokeBundles *bool `url:"revoke_bundles,omitempty" json:"revoke_bundles,omitempty" path:"revoke_bundles"`
 }
 
 // UnmarshalJSON decodes an API resource. A decoding error leaves the receiver unchanged.

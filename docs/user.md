@@ -411,6 +411,7 @@ Parameters, `files_sdk.UserDeleteParams`:
 | --- | --- | --- | --- | --- |
 | `Id` | `int64` | `id`, in the path | yes | User ID. |
 | `NewOwnerId` | `int64` | `new_owner_id` | no | Provide a User ID here to transfer ownership of certain resources such as Automations and Share Links (Bundles) to that new user. |
+| `RevokeBundles` | `*bool` | `revoke_bundles` | no | If true, revokes all Share Links owned by the deleted user in every Workspace and Child Site, in the background. Cannot be used with `new_owner_id`. |
 
 Example:
 
