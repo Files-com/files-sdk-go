@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -253,10 +254,14 @@ func defaultPooledClient() *http.Client {
 	}
 }
 
+// DefaultProxy picks the proxy for each request of the SDK's transports, including the transports made before it was set.
+// A program can replace it before its first request, for example to follow the operating system's proxy settings.
+var DefaultProxy = http.ProxyFromEnvironment
+
 func DefaultPooledTransport() *Transport {
 	transport := &Transport{
 		Transport: &http.Transport{
-			Proxy:                 http.ProxyFromEnvironment,
+			Proxy:                 func(req *http.Request) (*url.URL, error) { return DefaultProxy(req) },
 			MaxIdleConns:          100,
 			ResponseHeaderTimeout: 60 * time.Second,
 			IdleConnTimeout:       30 * time.Second,

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -300,6 +301,26 @@ func TestDefaultPooledTransportAttemptsHTTP2(t *testing.T) {
 	transport := DefaultPooledTransport()
 
 	require.True(t, transport.ForceAttemptHTTP2)
+}
+
+func TestDefaultProxyAppliesToExistingTransports(t *testing.T) {
+	originalProxy := DefaultProxy
+	t.Cleanup(func() { DefaultProxy = originalProxy })
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "proxied "+r.URL.String())
+	}))
+	defer proxy.Close()
+	proxyURL, err := url.Parse(proxy.URL)
+	require.NoError(t, err)
+	client := &http.Client{Transport: DefaultPooledTransport()}
+
+	DefaultProxy = http.ProxyURL(proxyURL)
+	resp, err := client.Get("http://app.files.invalid/folders")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, "proxied http://app.files.invalid/folders", string(body))
 }
 
 func TestDefaultPooledTransportUsesHTTP1ForS3Uploads(t *testing.T) {
