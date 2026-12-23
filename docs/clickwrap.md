@@ -100,7 +100,7 @@ Parameters, `files_sdk.ClickwrapCreateParams`:
 | Field | Go type | API name | Required | Description |
 | --- | --- | --- | --- | --- |
 | `Name` | `string` | `name` | no | Name of the Clickwrap agreement (used when selecting from multiple Clickwrap agreements.) |
-| `Body` | `string` | `body` | no | Body text of Clickwrap (supports Markdown formatting). |
+| `Body` | `string` | `body` | no | Body text of Clickwrap (supports Markdown formatting). Cannot be changed while the Clickwrap is in use. Create a new Clickwrap for revised terms. |
 | `UseWithBundles` | `files_sdk.ClickwrapUseWithBundlesEnum` | `use_with_bundles` | no | Use this Clickwrap for Bundles? Values: `none`, `available`, `require`, `available_to_all_users`. |
 | `UseWithInboxes` | `files_sdk.ClickwrapUseWithInboxesEnum` | `use_with_inboxes` | no | Use this Clickwrap for Inboxes? Values: `none`, `available`, `require`, `available_to_all_users`. |
 | `UseWithUsers` | `files_sdk.ClickwrapUseWithUsersEnum` | `use_with_users` | no | Use this Clickwrap for Users? Values: `none`, `require` (new user signup via email invitation only), `require_all_users_once` (show to all users at their next web login; once accepted, not shown again), `require_all_users_always` (show to all users on every web login). Values: `none`, `require`, `require_all_users_once`, `require_all_users_always`. |
@@ -137,7 +137,7 @@ Parameters, `files_sdk.ClickwrapUpdateParams`:
 | --- | --- | --- | --- | --- |
 | `Id` | `int64` | `id`, in the path | yes | Clickwrap ID. |
 | `Name` | `string` | `name` | no | Name of the Clickwrap agreement (used when selecting from multiple Clickwrap agreements.) |
-| `Body` | `string` | `body` | no | Body text of Clickwrap (supports Markdown formatting). |
+| `Body` | `string` | `body` | no | Body text of Clickwrap (supports Markdown formatting). Cannot be changed while the Clickwrap is in use. Create a new Clickwrap for revised terms. |
 | `UseWithBundles` | `files_sdk.ClickwrapUseWithBundlesEnum` | `use_with_bundles` | no | Use this Clickwrap for Bundles? Values: `none`, `available`, `require`, `available_to_all_users`. |
 | `UseWithInboxes` | `files_sdk.ClickwrapUseWithInboxesEnum` | `use_with_inboxes` | no | Use this Clickwrap for Inboxes? Values: `none`, `available`, `require`, `available_to_all_users`. |
 | `UseWithUsers` | `files_sdk.ClickwrapUseWithUsersEnum` | `use_with_users` | no | Use this Clickwrap for Users? Values: `none`, `require` (new user signup via email invitation only), `require_all_users_once` (show to all users at their next web login; once accepted, not shown again), `require_all_users_always` (show to all users on every web login). Values: `none`, `require`, `require_all_users_once`, `require_all_users_always`. |
@@ -202,7 +202,8 @@ if err != nil {
 | --- | --- | --- | --- |
 | `Id` | `int64` | `id` | Clickwrap ID |
 | `Name` | `string` | `name` | Name of the Clickwrap agreement (used when selecting from multiple Clickwrap agreements.) |
-| `Body` | `string` | `body` | Body text of Clickwrap (supports Markdown formatting). |
+| `Body` | `string` | `body` | Body text of Clickwrap (supports Markdown formatting). Cannot be changed while the Clickwrap is in use. Create a new Clickwrap for revised terms. |
 | `UseWithUsers` | `string` | `use_with_users` | Use this Clickwrap for Users? Values: `none`, `require` (new user signup via email invitation only), `require_all_users_once` (show to all users at their next web login; once accepted, not shown again), `require_all_users_always` (show to all users on every web login). |
 | `UseWithBundles` | `string` | `use_with_bundles` | Use this Clickwrap for Bundles? |
 | `UseWithInboxes` | `string` | `use_with_inboxes` | Use this Clickwrap for Inboxes? |
+| `InUse` | `*bool` | `in_use` | Is this Clickwrap in use by users, Share Links, or Inboxes, or retained for recorded user acceptances? |

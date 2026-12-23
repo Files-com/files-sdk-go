@@ -12,7 +12,7 @@ type Clickwrap struct {
 	Id int64 `json:"id,omitempty" path:"id,omitempty" url:"id,omitempty"`
 	// Name of the Clickwrap agreement (used when selecting from multiple Clickwrap agreements.).
 	Name string `json:"name,omitempty" path:"name,omitempty" url:"name,omitempty"`
-	// Body text of Clickwrap (supports Markdown formatting).
+	// Body text of Clickwrap (supports Markdown formatting). Cannot be changed while the Clickwrap is in use. Create a new Clickwrap for revised terms.
 	Body string `json:"body,omitempty" path:"body,omitempty" url:"body,omitempty"`
 	// Use this Clickwrap for Users? Values: `none`, `require` (new user signup via email invitation only), `require_all_users_once` (show to all users at their next web login; once accepted, not shown again), `require_all_users_always` (show to all users on every web login).
 	UseWithUsers string `json:"use_with_users,omitempty" path:"use_with_users,omitempty" url:"use_with_users,omitempty"`
@@ -20,6 +20,8 @@ type Clickwrap struct {
 	UseWithBundles string `json:"use_with_bundles,omitempty" path:"use_with_bundles,omitempty" url:"use_with_bundles,omitempty"`
 	// Use this Clickwrap for Inboxes?
 	UseWithInboxes string `json:"use_with_inboxes,omitempty" path:"use_with_inboxes,omitempty" url:"use_with_inboxes,omitempty"`
+	// Is this Clickwrap in use by users, Share Links, or Inboxes, or retained for recorded user acceptances?
+	InUse *bool `json:"in_use,omitempty" path:"in_use,omitempty" url:"in_use,omitempty"`
 }
 
 // Identifier returns the resource ID.
@@ -105,7 +107,7 @@ type ClickwrapFindParams struct {
 type ClickwrapCreateParams struct {
 	// Name of the Clickwrap agreement (used when selecting from multiple Clickwrap agreements.).
 	Name string `url:"name,omitempty" json:"name,omitempty" path:"name"`
-	// Body text of Clickwrap (supports Markdown formatting).
+	// Body text of Clickwrap (supports Markdown formatting). Cannot be changed while the Clickwrap is in use. Create a new Clickwrap for revised terms.
 	Body string `url:"body,omitempty" json:"body,omitempty" path:"body"`
 	// Use this Clickwrap for Bundles? Values: none, available, require, available_to_all_users.
 	UseWithBundles ClickwrapUseWithBundlesEnum `url:"use_with_bundles,omitempty" json:"use_with_bundles,omitempty" path:"use_with_bundles"`
@@ -121,7 +123,7 @@ type ClickwrapUpdateParams struct {
 	Id int64 `url:"-,omitempty" json:"-,omitempty" path:"id"`
 	// Name of the Clickwrap agreement (used when selecting from multiple Clickwrap agreements.).
 	Name string `url:"name,omitempty" json:"name,omitempty" path:"name"`
-	// Body text of Clickwrap (supports Markdown formatting).
+	// Body text of Clickwrap (supports Markdown formatting). Cannot be changed while the Clickwrap is in use. Create a new Clickwrap for revised terms.
 	Body string `url:"body,omitempty" json:"body,omitempty" path:"body"`
 	// Use this Clickwrap for Bundles? Values: none, available, require, available_to_all_users.
 	UseWithBundles ClickwrapUseWithBundlesEnum `url:"use_with_bundles,omitempty" json:"use_with_bundles,omitempty" path:"use_with_bundles"`
