@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -34,8 +35,21 @@ type UploadResumable struct {
 	Parts
 	files_sdk.File
 	TargetClass TransferV2TargetClass
+	// Source is the local file the parts were read from, nil when the upload did not read an *os.File. An upload from
+	// an *os.File resumes only while its size and modified time still match, and starts over otherwise.
+	Source *UploadSource
 	// BytesWritten is the successful part-byte total accumulated for the upload.
 	BytesWritten int64
+}
+
+// UploadSource identifies the version of a local file by its size and modified time.
+type UploadSource struct {
+	Size    int64
+	ModTime time.Time
+}
+
+func (s *UploadSource) matches(other *UploadSource) bool {
+	return s != nil && other != nil && s.Size == other.Size && s.ModTime.Equal(other.ModTime)
 }
 
 // JobUploadCheckpoint holds folder-level resume state for a paused upload job.
@@ -87,6 +101,7 @@ type uploadIO struct {
 	ProvidedMtime *time.Time
 	Parts
 	files_sdk.FileUploadPart
+	source                     *UploadSource
 	MkdirParents               *bool
 	passedInContext            context.Context
 	uploadV2                   bool
@@ -155,7 +170,10 @@ func (u *uploadIO) Run(ctx context.Context) (UploadResumable, error) {
 	if u.MkdirParents == nil {
 		u.MkdirParents = lib.Bool(true)
 	}
-	var err error
+	err := u.checkSource()
+	if err != nil {
+		return u.UploadResumable(), err
+	}
 	if u.FileUploadPart.Ref != "" {
 		expiresAt := u.FileUploadPart.ExpiresTime()
 		if len(u.Parts) == 0 && u.FileUploadPart.UploadUri != "" && !expiresAt.IsZero() && time.Now().After(expiresAt) {
@@ -218,6 +236,32 @@ func (u *uploadIO) Run(ctx context.Context) (UploadResumable, error) {
 	return u.waitOnParts(ctx, cancel)
 }
 
+// checkSource records the version of the local file this upload reads, and drops what a resumed upload already sent
+// when that came from another version.
+func (u *uploadIO) checkSource() error {
+	readerAt, _ := u.ReaderAt()
+	file, ok := readerAt.(*os.File)
+	if !ok {
+		return nil
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	source := &UploadSource{Size: info.Size(), ModTime: info.ModTime()}
+	if (u.FileUploadPart.Ref != "" || len(u.Parts) > 0) && !source.matches(u.source) {
+		u.LogPath(u.Path, map[string]any{
+			"timestamp": time.Now(),
+			"event":     "check resumability",
+			"message":   "local file changed, must start over",
+		})
+		u.FileUploadPart = files_sdk.FileUploadPart{}
+		u.Parts = Parts{}
+	}
+	u.source = source
+	return nil
+}
+
 func (u *uploadIO) UploadResumable() UploadResumable {
 	if u.notResumable.Load() {
 		return UploadResumable{File: u.file, BytesWritten: u.bytesWritten}
@@ -231,6 +275,7 @@ func (u *uploadIO) UploadResumable() UploadResumable {
 		FileUploadPart: u.FileUploadPart,
 		File:           u.file,
 		TargetClass:    target,
+		Source:         u.source,
 		BytesWritten:   u.bytesWritten,
 	}
 }

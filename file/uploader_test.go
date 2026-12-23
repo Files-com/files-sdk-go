@@ -2199,6 +2199,8 @@ func TestUploadPauseResume(t *testing.T) {
 		filename := "pending-parts.txt"
 		localPath := filepath.Join(uploadDir, filename)
 		require.NoError(t, os.WriteFile(localPath, []byte("0123456789"), 0644))
+		localInfo, err := os.Stat(localPath)
+		require.NoError(t, err)
 		server.MockFiles[filename] = mockFile{File: files_sdk.File{Path: filename, DisplayName: filename, Size: 10}}
 
 		expires := time.Now().Add(time.Hour).Format(time.RFC3339)
@@ -2215,7 +2217,8 @@ func TestUploadPauseResume(t *testing.T) {
 				ParallelParts: lib.Bool(false),
 				Expires:       expires,
 			},
-			Parts: parts,
+			Parts:  parts,
+			Source: &UploadSource{Size: localInfo.Size(), ModTime: localInfo.ModTime()},
 		}
 
 		server.MockRoute("/api/rest/v1/file_actions/begin_upload/"+filename, func(c *gin.Context, model interface{}) bool {

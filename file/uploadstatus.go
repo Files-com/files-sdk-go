@@ -1,11 +1,13 @@
 package file
 
 import (
+	"os"
 	"sync"
 	"time"
 
 	files_sdk "github.com/Files-com/files-sdk-go/v3"
 	"github.com/Files-com/files-sdk-go/v3/file/status"
+	"github.com/Files-com/files-sdk-go/v3/lib"
 )
 
 type UploadStatus struct {
@@ -73,7 +75,17 @@ func (u *UploadStatus) TransferBytes() int64 {
 }
 
 func (u *UploadStatus) File() files_sdk.File {
+	u.Mutex.RLock()
+	defer u.Mutex.RUnlock()
 	return u.file
+}
+
+// setLocalInfo records the size and modified time of the version of the local file being uploaded.
+func (u *UploadStatus) setLocalInfo(info os.FileInfo) {
+	u.Mutex.Lock()
+	defer u.Mutex.Unlock()
+	u.file.Size = info.Size()
+	u.file.Mtime = lib.Time(info.ModTime())
 }
 
 func (u *UploadStatus) LocalPath() string {

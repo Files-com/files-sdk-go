@@ -112,6 +112,8 @@ func UploadRewindAllProgressOnFailure() UploadOption {
 	}
 }
 
+// UploadWithResume continues an earlier upload from what it already sent. An upload from an *os.File starts over instead
+// when the file is not the version resume.Source records.
 func UploadWithResume(resume UploadResumable) UploadOption {
 	return func(params uploadIO) (uploadIO, error) {
 		if params.Path == "" {
@@ -120,6 +122,7 @@ func UploadWithResume(resume UploadResumable) UploadOption {
 		params.Parts = resume.Parts
 		params.FileUploadPart = resume.FileUploadPart
 		params.uploadV2ResumeTarget = resume.TargetClass
+		params.source = resume.Source
 		return params, nil
 	}
 }

@@ -1351,7 +1351,9 @@ rate limit (429), or when an answer cannot be read. Any other error Files.com
 answers with, such as a 4xx, is the upload's outcome and is returned as it is.
 Resuming with the returned `UploadResumable` sends the same request again when
 it kept the upload's parts, as it does for a file or an `io.ReaderAt` of known
-size, and an upload job's `UploadCheckpoint` keeps such a file as pending.
+size, and an upload job's `UploadCheckpoint` keeps such a file as pending. An
+upload from an `*os.File` whose size or modified time changed since then starts
+over instead.
 
 ## Writing Files Through `file.FS`
 

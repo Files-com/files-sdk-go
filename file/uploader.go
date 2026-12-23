@@ -325,6 +325,13 @@ func enqueueUpload(ctx context.Context, job *Job, uploadStatus *UploadStatus, on
 			uploadStatus.Job().UpdateStatus(status.Errored, uploadStatus, err)
 			return
 		}
+		// The file may have changed since the scan, as when a retry starts long after it.
+		localInfo, err := localFile.Stat()
+		if err != nil {
+			uploadStatus.Job().UpdateStatus(status.Errored, uploadStatus, err)
+			return
+		}
+		uploadStatus.setLocalInfo(localInfo)
 		// For folder resume: pre-set uploadedBytes from checkpoint parts so
 		// per-file progress starts at the correct percentage.  Wrap the
 		// progress callback so those bytes are not re-reported (the caller
