@@ -220,7 +220,6 @@ if err != nil {
 | `PublicCertificateSerial` | `string` | `public_certificate_serial` | Serial of public certificate used for message security. |
 | `PublicCertificateNotBefore` | `string` | `public_certificate_not_before` | Not before value of public certificate used for message security. |
 | `PublicCertificateNotAfter` | `string` | `public_certificate_not_after` | Not after value of public certificate used for message security. |
-| `PrivateKeyPasswordMd5` | `string` | `private_key_password_md5` | MD5 hash of private key password used for message security. |
 | `PrivateKey` | `string` | `private_key` | PEM-encoded private key matching public_certificate. |
 | `PrivateKeyPassword` | `string` | `private_key_password` | Password for the PEM-encoded private key. |
 | `Pkcs12` | `string` | `pkcs12` | Base64-encoded PKCS#12 (.pfx or .p12) file containing the identity's certificate and private key. Provide this instead of public_certificate and private_key. |

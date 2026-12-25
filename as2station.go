@@ -36,8 +36,6 @@ type As2Station struct {
 	PublicCertificateNotBefore string `json:"public_certificate_not_before,omitempty" path:"public_certificate_not_before,omitempty" url:"public_certificate_not_before,omitempty"`
 	// Not after value of public certificate used for message security.
 	PublicCertificateNotAfter string `json:"public_certificate_not_after,omitempty" path:"public_certificate_not_after,omitempty" url:"public_certificate_not_after,omitempty"`
-	// MD5 hash of private key password used for message security.
-	PrivateKeyPasswordMd5 string `json:"private_key_password_md5,omitempty" path:"private_key_password_md5,omitempty" url:"private_key_password_md5,omitempty"`
 	// PEM-encoded private key matching public_certificate.
 	PrivateKey string `json:"private_key,omitempty" path:"private_key,omitempty" url:"private_key,omitempty"`
 	// Password for the PEM-encoded private key.

@@ -228,7 +228,6 @@ if err != nil {
 | `PrivateKeyMd5` | `string` | `private_key_md5` | MD5 hash of the GPG private key. |
 | `GeneratedPublicKey` | `string` | `generated_public_key` | GPG public key |
 | `GeneratedPrivateKey` | `string` | `generated_private_key` | GPG private key. |
-| `PrivateKeyPasswordMd5` | `string` | `private_key_password_md5` | GPG private key password. Only required for password protected keys. |
 | `PublicKey` | `string` | `public_key` | The GPG public key |
 | `PrivateKey` | `string` | `private_key` | The GPG private key |
 | `PrivateKeyPassword` | `string` | `private_key_password` | The GPG private key password |
