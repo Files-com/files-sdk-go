@@ -223,7 +223,7 @@ Parameters, `files_sdk.RemoteServerCreateParams`:
 | `PinToSiteRegion` | `*bool` | `pin_to_site_region` | no | If true, we will ensure that all communications with this remote server are made through the primary region of the site. This setting can also be overridden by a site-wide setting which will force it to true. |
 | `Port` | `int64` | `port` | no | Port for remote server. For Agent Remote Servers, the Agent reports its downstream proxy port at each registration, replacing the stored value. This field is not included in the generated Agent configuration file. Setting it on Create or Update does not change the running Agent. |
 | `UploadStagingPath` | `string` | `upload_staging_path` | no | Upload staging path. Applies to SFTP only. If a path is provided here, files will first be uploaded to this path on the remote folder and the moved into the final correct path via an SFTP move command. This is required by some remote MFT systems to emulate atomic uploads, which are otherwise not supoprted by SFTP. |
-| `RemoteServerCredentialId` | `int64` | `remote_server_credential_id` | no | ID of Remote Server Credential, if applicable. |
+| `RemoteServerCredentialId` | `int64` | `remote_server_credential_id` | no | ID of Remote Server Credential, if applicable. Except for Agent Remote Servers, changing where the Remote Server connects clears this unless it is provided with the change. |
 | `S3AssumeRoleArn` | `string` | `s3_assume_role_arn` | no | AWS IAM Role ARN for AssumeRole authentication. |
 | `S3AssumeRoleDurationSeconds` | `int64` | `s3_assume_role_duration_seconds` | no | Session duration in seconds for AssumeRole authentication (900-43200). |
 | `S3Bucket` | `string` | `s3_bucket` | no | S3 bucket name |
@@ -387,7 +387,7 @@ Parameters, `files_sdk.RemoteServerUpdateParams`:
 | `PinToSiteRegion` | `*bool` | `pin_to_site_region` | no | If true, we will ensure that all communications with this remote server are made through the primary region of the site. This setting can also be overridden by a site-wide setting which will force it to true. |
 | `Port` | `int64` | `port` | no | Port for remote server. For Agent Remote Servers, the Agent reports its downstream proxy port at each registration, replacing the stored value. This field is not included in the generated Agent configuration file. Setting it on Create or Update does not change the running Agent. |
 | `UploadStagingPath` | `string` | `upload_staging_path` | no | Upload staging path. Applies to SFTP only. If a path is provided here, files will first be uploaded to this path on the remote folder and the moved into the final correct path via an SFTP move command. This is required by some remote MFT systems to emulate atomic uploads, which are otherwise not supoprted by SFTP. |
-| `RemoteServerCredentialId` | `int64` | `remote_server_credential_id` | no | ID of Remote Server Credential, if applicable. |
+| `RemoteServerCredentialId` | `int64` | `remote_server_credential_id` | no | ID of Remote Server Credential, if applicable. Except for Agent Remote Servers, changing where the Remote Server connects clears this unless it is provided with the change. |
 | `S3AssumeRoleArn` | `string` | `s3_assume_role_arn` | no | AWS IAM Role ARN for AssumeRole authentication. |
 | `S3AssumeRoleDurationSeconds` | `int64` | `s3_assume_role_duration_seconds` | no | Session duration in seconds for AssumeRole authentication (900-43200). |
 | `S3Bucket` | `string` | `s3_bucket` | no | S3 bucket name |
@@ -483,7 +483,7 @@ if err != nil {
 | `MaxConnections` | `int64` | `max_connections` | Max number of parallel connections. Ignored for S3 connections (we will parallelize these as much as possible). |
 | `PinToSiteRegion` | `*bool` | `pin_to_site_region` | If true, we will ensure that all communications with this remote server are made through the primary region of the site. This setting can also be overridden by a site-wide setting which will force it to true. |
 | `PinnedRegion` | `string` | `pinned_region` | If set, all communications with this remote server are made through the provided region. |
-| `RemoteServerCredentialId` | `int64` | `remote_server_credential_id` | ID of Remote Server Credential, if applicable. |
+| `RemoteServerCredentialId` | `int64` | `remote_server_credential_id` | ID of Remote Server Credential, if applicable. Except for Agent Remote Servers, changing where the Remote Server connects clears this unless it is provided with the change. |
 | `S3Bucket` | `string` | `s3_bucket` | S3 bucket name |
 | `S3Region` | `string` | `s3_region` | S3 region |
 | `S3KmsKeyId` | `string` | `s3_kms_key_id` | ARN of the AWS KMS key that encrypts files written to the bucket (SSE-KMS). Leave blank unless your bucket requires a specific key. |

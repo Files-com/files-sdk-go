@@ -130,7 +130,7 @@ Parameters, `files_sdk.SiemHttpDestinationCreateParams`:
 | `ExavaultApiRequestSendEnabled` | `*bool` | `exavault_api_request_send_enabled` | no | Whether or not sending is enabled for exavault_api_request logs. |
 | `SettingsChangeSendEnabled` | `*bool` | `settings_change_send_enabled` | no | Whether or not sending is enabled for settings_change logs. |
 | `DestinationType` | `files_sdk.SiemHttpDestinationDestinationTypeEnum` | `destination_type` | yes | Destination Type Values: `generic`, `splunk`, `azure_legacy`, `qradar`, `sumo`, `rapid7`, `solar_winds`, `new_relic`, `datadog`, `azure`, `file`, `crowdstrike`, `splunk_compatible`. |
-| `DestinationUrl` | `string` | `destination_url` | no | Destination Url |
+| `DestinationUrl` | `string` | `destination_url` | no | Destination Url. Changing this clears any saved tokens, keys, and passwords that are not provided with the change. |
 
 Example:
 
@@ -161,7 +161,7 @@ Parameters, `files_sdk.SiemHttpDestinationSendTestEntryParams`:
 | --- | --- | --- | --- | --- |
 | `SiemHttpDestinationId` | `int64` | `siem_http_destination_id` | no | SIEM HTTP Destination ID |
 | `DestinationType` | `files_sdk.SiemHttpDestinationDestinationTypeEnum` | `destination_type` | no | Destination Type Values: `generic`, `splunk`, `azure_legacy`, `qradar`, `sumo`, `rapid7`, `solar_winds`, `new_relic`, `datadog`, `azure`, `file`, `crowdstrike`, `splunk_compatible`. |
-| `DestinationUrl` | `string` | `destination_url` | no | Destination Url |
+| `DestinationUrl` | `string` | `destination_url` | no | Destination Url. Changing this clears any saved tokens, keys, and passwords that are not provided with the change. |
 | `Name` | `string` | `name` | no | Name for this Destination |
 | `AdditionalHeaders` | `interface{}` | `additional_headers` | no | Additional HTTP Headers included in calls to the destination URL |
 | `SendingActive` | `*bool` | `sending_active` | no | Whether this SIEM HTTP Destination is currently being sent to or not |
@@ -256,7 +256,7 @@ Parameters, `files_sdk.SiemHttpDestinationUpdateParams`:
 | `ExavaultApiRequestSendEnabled` | `*bool` | `exavault_api_request_send_enabled` | no | Whether or not sending is enabled for exavault_api_request logs. |
 | `SettingsChangeSendEnabled` | `*bool` | `settings_change_send_enabled` | no | Whether or not sending is enabled for settings_change logs. |
 | `DestinationType` | `files_sdk.SiemHttpDestinationDestinationTypeEnum` | `destination_type` | no | Destination Type Values: `generic`, `splunk`, `azure_legacy`, `qradar`, `sumo`, `rapid7`, `solar_winds`, `new_relic`, `datadog`, `azure`, `file`, `crowdstrike`, `splunk_compatible`. |
-| `DestinationUrl` | `string` | `destination_url` | no | Destination Url |
+| `DestinationUrl` | `string` | `destination_url` | no | Destination Url. Changing this clears any saved tokens, keys, and passwords that are not provided with the change. |
 
 Example:
 
@@ -319,7 +319,7 @@ if err != nil {
 | `Id` | `int64` | `id` | SIEM HTTP Destination ID |
 | `Name` | `string` | `name` | Name for this Destination |
 | `DestinationType` | `string` | `destination_type` | Destination Type |
-| `DestinationUrl` | `string` | `destination_url` | Destination Url |
+| `DestinationUrl` | `string` | `destination_url` | Destination Url. Changing this clears any saved tokens, keys, and passwords that are not provided with the change. |
 | `FileDestinationPath` | `string` | `file_destination_path` | Applicable only for destination type: file. Destination folder path on Files.com. |
 | `FileFormat` | `string` | `file_format` | Applicable only for destination type: file. Generated file format. |
 | `FileIntervalMinutes` | `int64` | `file_interval_minutes` | Applicable only for destination type: file. Interval, in minutes, between file deliveries. |

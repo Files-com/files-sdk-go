@@ -36,7 +36,7 @@ type RemoteServer struct {
 	PinToSiteRegion *bool `json:"pin_to_site_region,omitempty" path:"pin_to_site_region,omitempty" url:"pin_to_site_region,omitempty"`
 	// If set, all communications with this remote server are made through the provided region.
 	PinnedRegion string `json:"pinned_region,omitempty" path:"pinned_region,omitempty" url:"pinned_region,omitempty"`
-	// ID of Remote Server Credential, if applicable.
+	// ID of Remote Server Credential, if applicable. Except for Agent Remote Servers, changing where the Remote Server connects clears this unless it is provided with the change.
 	RemoteServerCredentialId int64 `json:"remote_server_credential_id,omitempty" path:"remote_server_credential_id,omitempty" url:"remote_server_credential_id,omitempty"`
 	// S3 bucket name.
 	S3Bucket string `json:"s3_bucket,omitempty" path:"s3_bucket,omitempty" url:"s3_bucket,omitempty"`
@@ -532,7 +532,7 @@ type RemoteServerCreateParams struct {
 	Port int64 `url:"port,omitempty" json:"port,omitempty" path:"port"`
 	// Upload staging path. Applies to SFTP only. If a path is provided here, files will first be uploaded to this path on the remote folder and the moved into the final correct path via an SFTP move command. This is required by some remote MFT systems to emulate atomic uploads, which are otherwise not supoprted by SFTP.
 	UploadStagingPath string `url:"upload_staging_path,omitempty" json:"upload_staging_path,omitempty" path:"upload_staging_path"`
-	// ID of Remote Server Credential, if applicable.
+	// ID of Remote Server Credential, if applicable. Except for Agent Remote Servers, changing where the Remote Server connects clears this unless it is provided with the change.
 	RemoteServerCredentialId int64 `url:"remote_server_credential_id,omitempty" json:"remote_server_credential_id,omitempty" path:"remote_server_credential_id"`
 	// AWS IAM Role ARN for AssumeRole authentication.
 	S3AssumeRoleArn string `url:"s3_assume_role_arn,omitempty" json:"s3_assume_role_arn,omitempty" path:"s3_assume_role_arn"`
@@ -718,7 +718,7 @@ type RemoteServerUpdateParams struct {
 	Port int64 `url:"port,omitempty" json:"port,omitempty" path:"port"`
 	// Upload staging path. Applies to SFTP only. If a path is provided here, files will first be uploaded to this path on the remote folder and the moved into the final correct path via an SFTP move command. This is required by some remote MFT systems to emulate atomic uploads, which are otherwise not supoprted by SFTP.
 	UploadStagingPath string `url:"upload_staging_path,omitempty" json:"upload_staging_path,omitempty" path:"upload_staging_path"`
-	// ID of Remote Server Credential, if applicable.
+	// ID of Remote Server Credential, if applicable. Except for Agent Remote Servers, changing where the Remote Server connects clears this unless it is provided with the change.
 	RemoteServerCredentialId int64 `url:"remote_server_credential_id,omitempty" json:"remote_server_credential_id,omitempty" path:"remote_server_credential_id"`
 	// AWS IAM Role ARN for AssumeRole authentication.
 	S3AssumeRoleArn string `url:"s3_assume_role_arn,omitempty" json:"s3_assume_role_arn,omitempty" path:"s3_assume_role_arn"`

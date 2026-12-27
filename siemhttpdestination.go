@@ -14,7 +14,7 @@ type SiemHttpDestination struct {
 	Name string `json:"name,omitempty" path:"name,omitempty" url:"name,omitempty"`
 	// Destination Type.
 	DestinationType string `json:"destination_type,omitempty" path:"destination_type,omitempty" url:"destination_type,omitempty"`
-	// Destination Url.
+	// Destination Url. Changing this clears any saved tokens, keys, and passwords that are not provided with the change.
 	DestinationUrl string `json:"destination_url,omitempty" path:"destination_url,omitempty" url:"destination_url,omitempty"`
 	// Applicable only for destination type: file. Destination folder path on Files.com.
 	FileDestinationPath string `json:"file_destination_path,omitempty" path:"file_destination_path,omitempty" url:"file_destination_path,omitempty"`
@@ -282,7 +282,7 @@ type SiemHttpDestinationCreateParams struct {
 	SettingsChangeSendEnabled *bool `url:"settings_change_send_enabled,omitempty" json:"settings_change_send_enabled,omitempty" path:"settings_change_send_enabled"`
 	// Destination Type. Values: generic, splunk, azure_legacy, qradar, sumo, rapid7, solar_winds, new_relic, datadog, azure, file, crowdstrike, splunk_compatible. Required.
 	DestinationType SiemHttpDestinationDestinationTypeEnum `url:"destination_type" json:"destination_type" path:"destination_type"`
-	// Destination Url.
+	// Destination Url. Changing this clears any saved tokens, keys, and passwords that are not provided with the change.
 	DestinationUrl string `url:"destination_url,omitempty" json:"destination_url,omitempty" path:"destination_url"`
 }
 
@@ -292,7 +292,7 @@ type SiemHttpDestinationSendTestEntryParams struct {
 	SiemHttpDestinationId int64 `url:"siem_http_destination_id,omitempty" json:"siem_http_destination_id,omitempty" path:"siem_http_destination_id"`
 	// Destination Type. Values: generic, splunk, azure_legacy, qradar, sumo, rapid7, solar_winds, new_relic, datadog, azure, file, crowdstrike, splunk_compatible.
 	DestinationType SiemHttpDestinationDestinationTypeEnum `url:"destination_type,omitempty" json:"destination_type,omitempty" path:"destination_type"`
-	// Destination Url.
+	// Destination Url. Changing this clears any saved tokens, keys, and passwords that are not provided with the change.
 	DestinationUrl string `url:"destination_url,omitempty" json:"destination_url,omitempty" path:"destination_url"`
 	// Name for this Destination.
 	Name string `url:"name,omitempty" json:"name,omitempty" path:"name"`
@@ -426,7 +426,7 @@ type SiemHttpDestinationUpdateParams struct {
 	SettingsChangeSendEnabled *bool `url:"settings_change_send_enabled,omitempty" json:"settings_change_send_enabled,omitempty" path:"settings_change_send_enabled"`
 	// Destination Type. Values: generic, splunk, azure_legacy, qradar, sumo, rapid7, solar_winds, new_relic, datadog, azure, file, crowdstrike, splunk_compatible.
 	DestinationType SiemHttpDestinationDestinationTypeEnum `url:"destination_type,omitempty" json:"destination_type,omitempty" path:"destination_type"`
-	// Destination Url.
+	// Destination Url. Changing this clears any saved tokens, keys, and passwords that are not provided with the change.
 	DestinationUrl string `url:"destination_url,omitempty" json:"destination_url,omitempty" path:"destination_url"`
 }
 

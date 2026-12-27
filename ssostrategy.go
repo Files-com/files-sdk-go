@@ -95,13 +95,13 @@ type SsoStrategy struct {
 	DisplayOnLoginPage *bool `json:"display_on_login_page,omitempty" path:"display_on_login_page,omitempty" url:"display_on_login_page,omitempty"`
 	// Username domain that can publicly discover this SSO provider on this site. Set to null to turn off discovery.
 	PublicSsoDomain string `json:"public_sso_domain,omitempty" path:"public_sso_domain,omitempty" url:"public_sso_domain,omitempty"`
-	// LDAP host.
+	// LDAP host. Changing this to a new host clears the saved LDAP password unless ldap_password is provided with the change.
 	LdapHost string `json:"ldap_host,omitempty" path:"ldap_host,omitempty" url:"ldap_host,omitempty"`
-	// LDAP backup host.
+	// LDAP backup host. Changing this to a new host clears the saved LDAP password unless ldap_password is provided with the change.
 	LdapHost2 string `json:"ldap_host_2,omitempty" path:"ldap_host_2,omitempty" url:"ldap_host_2,omitempty"`
-	// LDAP backup host.
+	// LDAP backup host. Changing this to a new host clears the saved LDAP password unless ldap_password is provided with the change.
 	LdapHost3 string `json:"ldap_host_3,omitempty" path:"ldap_host_3,omitempty" url:"ldap_host_3,omitempty"`
-	// LDAP port.
+	// LDAP port. Changing this clears the saved LDAP password unless ldap_password is provided with the change.
 	LdapPort int64 `json:"ldap_port,omitempty" path:"ldap_port,omitempty" url:"ldap_port,omitempty"`
 	// Use LDAP server settings for scheduled provisioning while using this SSO provider for authentication?
 	LdapProvisioningEnabled *bool `json:"ldap_provisioning_enabled,omitempty" path:"ldap_provisioning_enabled,omitempty" url:"ldap_provisioning_enabled,omitempty"`
