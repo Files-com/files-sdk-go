@@ -62,8 +62,6 @@ type IntegrationCentricProfileUpdateParams struct {
 	Id int64 `url:"-,omitempty" json:"-,omitempty" path:"id"`
 	// Profile name.
 	Name string `url:"name,omitempty" json:"name,omitempty" path:"name"`
-	// Workspace ID.
-	WorkspaceId int64 `url:"workspace_id,omitempty" json:"workspace_id,omitempty" path:"workspace_id"`
 	// Remote Server integrations the user is expected to add and connect. Each entry requires `server_type` and may include a display `name`.
 	ExpectedRemoteServers []map[string]interface{} `url:"expected_remote_servers,omitempty" json:"expected_remote_servers,omitempty" path:"expected_remote_servers"`
 	// Whether this profile applies to all users in the Workspace by default.

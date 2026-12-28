@@ -77,8 +77,6 @@ type AiAssistantPersonalityUpdateParams struct {
 	SystemPrompt string `url:"system_prompt,omitempty" json:"system_prompt,omitempty" path:"system_prompt"`
 	// Whether this personality is the default personality for the Workspace.
 	UseByDefault *bool `url:"use_by_default,omitempty" json:"use_by_default,omitempty" path:"use_by_default"`
-	// Workspace ID. `0` means the default workspace.
-	WorkspaceId int64 `url:"workspace_id,omitempty" json:"workspace_id,omitempty" path:"workspace_id"`
 }
 
 // AiAssistantPersonalityDeleteParams contains the request parameters for DELETE /ai_assistant_personalities/{id}.

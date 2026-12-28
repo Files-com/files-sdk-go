@@ -142,7 +142,6 @@ Parameters, `files_sdk.IntegrationCentricProfileUpdateParams`:
 | --- | --- | --- | --- | --- |
 | `Id` | `int64` | `id`, in the path | yes | Integration Centric Profile ID. |
 | `Name` | `string` | `name` | no | Profile name |
-| `WorkspaceId` | `int64` | `workspace_id` | no | Workspace ID |
 | `ExpectedRemoteServers` | `[]map[string]interface{}` | `expected_remote_servers` | no | Remote Server integrations the user is expected to add and connect. Each entry requires `server_type` and may include a display `name`. |
 | `UseForAllUsers` | `*bool` | `use_for_all_users` | no | Whether this profile applies to all users in the Workspace by default |
 

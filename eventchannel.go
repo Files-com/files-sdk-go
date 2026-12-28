@@ -55,14 +55,14 @@ type EventChannelFindParams struct {
 type EventChannelCreateParams struct {
 	// Event Channel name. Required.
 	Name string `url:"name" json:"name" path:"name"`
-	// Workspace ID. 0 means the default workspace.
-	WorkspaceId int64 `url:"workspace_id,omitempty" json:"workspace_id,omitempty" path:"workspace_id"`
 	// Event Channel description.
 	Description string `url:"description,omitempty" json:"description,omitempty" path:"description"`
 	// Whether this Event Channel can dispatch events.
 	Enabled *bool `url:"enabled,omitempty" json:"enabled,omitempty" path:"enabled"`
 	// Whether this Event Channel is the default destination for newly published events.
 	DefaultChannel *bool `url:"default_channel,omitempty" json:"default_channel,omitempty" path:"default_channel"`
+	// Workspace ID. 0 means the default workspace.
+	WorkspaceId int64 `url:"workspace_id,omitempty" json:"workspace_id,omitempty" path:"workspace_id"`
 }
 
 // EventChannelUpdateParams contains the request parameters for PATCH /event_channels/{id}.
@@ -71,8 +71,6 @@ type EventChannelUpdateParams struct {
 	Id int64 `url:"-,omitempty" json:"-,omitempty" path:"id"`
 	// Event Channel name.
 	Name string `url:"name,omitempty" json:"name,omitempty" path:"name"`
-	// Workspace ID. 0 means the default workspace.
-	WorkspaceId int64 `url:"workspace_id,omitempty" json:"workspace_id,omitempty" path:"workspace_id"`
 	// Event Channel description.
 	Description string `url:"description,omitempty" json:"description,omitempty" path:"description"`
 	// Whether this Event Channel can dispatch events.

@@ -143,7 +143,6 @@ Parameters, `files_sdk.DesktopConfigurationProfileUpdateParams`:
 | --- | --- | --- | --- | --- |
 | `Id` | `int64` | `id`, in the path | yes | Desktop Configuration Profile ID. |
 | `Name` | `string` | `name` | no | Profile name |
-| `WorkspaceId` | `int64` | `workspace_id` | no | Workspace ID |
 | `MountMappings` | `interface{}` | `mount_mappings` | no | Mount point mappings for the desktop app. Keys must be a single uppercase Windows drive letter other than A, B, or C, and values are Files.com paths to mount there. |
 | `UseForAllUsers` | `*bool` | `use_for_all_users` | no | Whether this profile applies to all users in the Workspace by default |
 | `DisableDriveMounting` | `*bool` | `disable_drive_mounting` | no | Whether the desktop app should hide drive mounting, prevent new drive mounts, and unmount active drive mounts for users with this profile |

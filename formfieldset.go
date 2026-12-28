@@ -62,8 +62,6 @@ type FormFieldSetCreateParams struct {
 	Title string `url:"title,omitempty" json:"title,omitempty" path:"title"`
 	// Reject answers over 1024 characters or more than 32 answered custom fields to ensure complete file metadata capture.
 	RequireCompleteMetadataCapture *bool `url:"require_complete_metadata_capture,omitempty" json:"require_complete_metadata_capture,omitempty" path:"require_complete_metadata_capture"`
-	// Workspace ID.
-	WorkspaceId int64 `url:"workspace_id,omitempty" json:"workspace_id,omitempty" path:"workspace_id"`
 	// Skip validating form email.
 	SkipEmail *bool `url:"skip_email,omitempty" json:"skip_email,omitempty" path:"skip_email"`
 	// Skip validating form name.
@@ -79,6 +77,8 @@ type FormFieldSetCreateParams struct {
 	// options_for_select (string): List of options for dropdown, radio, or multi_select.
 	// default_option (string): Default option to be preselected in dropdown, radio, or multi_select.
 	FormFields []map[string]interface{} `url:"form_fields,omitempty" json:"form_fields,omitempty" path:"form_fields"`
+	// Workspace ID.
+	WorkspaceId int64 `url:"workspace_id,omitempty" json:"workspace_id,omitempty" path:"workspace_id"`
 }
 
 // FormFieldSetUpdateParams contains the request parameters for PATCH /form_field_sets/{id}.
@@ -89,8 +89,6 @@ type FormFieldSetUpdateParams struct {
 	Title string `url:"title,omitempty" json:"title,omitempty" path:"title"`
 	// Reject answers over 1024 characters or more than 32 answered custom fields to ensure complete file metadata capture.
 	RequireCompleteMetadataCapture *bool `url:"require_complete_metadata_capture,omitempty" json:"require_complete_metadata_capture,omitempty" path:"require_complete_metadata_capture"`
-	// Workspace ID.
-	WorkspaceId int64 `url:"workspace_id,omitempty" json:"workspace_id,omitempty" path:"workspace_id"`
 	// Skip validating form email.
 	SkipEmail *bool `url:"skip_email,omitempty" json:"skip_email,omitempty" path:"skip_email"`
 	// Skip validating form name.

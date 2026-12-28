@@ -101,10 +101,10 @@ Parameters, `files_sdk.EventChannelCreateParams`:
 | Field | Go type | API name | Required | Description |
 | --- | --- | --- | --- | --- |
 | `Name` | `string` | `name` | yes | Event Channel name. |
-| `WorkspaceId` | `int64` | `workspace_id` | no | Workspace ID. 0 means the default workspace. |
 | `Description` | `string` | `description` | no | Event Channel description. |
 | `Enabled` | `*bool` | `enabled` | no | Whether this Event Channel can dispatch events. |
 | `DefaultChannel` | `*bool` | `default_channel` | no | Whether this Event Channel is the default destination for newly published events. |
+| `WorkspaceId` | `int64` | `workspace_id` | no | Workspace ID. 0 means the default workspace. |
 
 Example:
 
@@ -140,7 +140,6 @@ Parameters, `files_sdk.EventChannelUpdateParams`:
 | --- | --- | --- | --- | --- |
 | `Id` | `int64` | `id`, in the path | yes | Event Channel ID. |
 | `Name` | `string` | `name` | no | Event Channel name. |
-| `WorkspaceId` | `int64` | `workspace_id` | no | Workspace ID. 0 means the default workspace. |
 | `Description` | `string` | `description` | no | Event Channel description. |
 | `Enabled` | `*bool` | `enabled` | no | Whether this Event Channel can dispatch events. |
 | `DefaultChannel` | `*bool` | `default_channel` | no | Whether this Event Channel is the default destination for newly published events. |

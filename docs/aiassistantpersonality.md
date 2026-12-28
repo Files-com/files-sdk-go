@@ -144,7 +144,6 @@ Parameters, `files_sdk.AiAssistantPersonalityUpdateParams`:
 | `Name` | `string` | `name` | no | AI Assistant Personality name. |
 | `SystemPrompt` | `string` | `system_prompt` | no | System prompt injected into the in-app AI Assistant. |
 | `UseByDefault` | `*bool` | `use_by_default` | no | Whether this personality is the default personality for the Workspace. |
-| `WorkspaceId` | `int64` | `workspace_id` | no | Workspace ID. `0` means the default workspace. |
 
 Example:
 

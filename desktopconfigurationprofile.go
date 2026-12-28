@@ -66,8 +66,6 @@ type DesktopConfigurationProfileUpdateParams struct {
 	Id int64 `url:"-,omitempty" json:"-,omitempty" path:"id"`
 	// Profile name.
 	Name string `url:"name,omitempty" json:"name,omitempty" path:"name"`
-	// Workspace ID.
-	WorkspaceId int64 `url:"workspace_id,omitempty" json:"workspace_id,omitempty" path:"workspace_id"`
 	// Mount point mappings for the desktop app. Keys must be a single uppercase Windows drive letter other than A, B, or C, and values are Files.com paths to mount there.
 	MountMappings interface{} `url:"mount_mappings,omitempty" json:"mount_mappings,omitempty" path:"mount_mappings"`
 	// Whether this profile applies to all users in the Workspace by default.

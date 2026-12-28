@@ -102,11 +102,11 @@ Parameters, `files_sdk.FormFieldSetCreateParams`:
 | `UserId` | `int64` | `user_id` | no | User ID. Provide a value of `0` to operate the current session's user. |
 | `Title` | `string` | `title` | no | Title to be displayed |
 | `RequireCompleteMetadataCapture` | `*bool` | `require_complete_metadata_capture` | no | Reject answers over 1024 characters or more than 32 answered custom fields to ensure complete file metadata capture |
-| `WorkspaceId` | `int64` | `workspace_id` | no | Workspace ID |
 | `SkipEmail` | `*bool` | `skip_email` | no | Skip validating form email |
 | `SkipName` | `*bool` | `skip_name` | no | Skip validating form name |
 | `SkipCompany` | `*bool` | `skip_company` | no | Skip validating company |
 | `FormFields` | `[]map[string]interface{}` | `form_fields` | no |  |
+| `WorkspaceId` | `int64` | `workspace_id` | no | Workspace ID |
 
 Example:
 
@@ -141,7 +141,6 @@ Parameters, `files_sdk.FormFieldSetUpdateParams`:
 | `Id` | `int64` | `id`, in the path | yes | Form Field Set ID. |
 | `Title` | `string` | `title` | no | Title to be displayed |
 | `RequireCompleteMetadataCapture` | `*bool` | `require_complete_metadata_capture` | no | Reject answers over 1024 characters or more than 32 answered custom fields to ensure complete file metadata capture |
-| `WorkspaceId` | `int64` | `workspace_id` | no | Workspace ID |
 | `SkipEmail` | `*bool` | `skip_email` | no | Skip validating form email |
 | `SkipName` | `*bool` | `skip_name` | no | Skip validating form name |
 | `SkipCompany` | `*bool` | `skip_company` | no | Skip validating company |
