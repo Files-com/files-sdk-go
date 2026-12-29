@@ -41,6 +41,8 @@ Parameters, `files_sdk.InboxUploadListParams`:
 | `FilterGteq` | `interface{}` | `filter_gteq` | no | If set, return records where the specified field is greater than or equal the supplied value. Valid fields are `created_at`. |
 | `FilterLt` | `interface{}` | `filter_lt` | no | If set, return records where the specified field is less than the supplied value. Valid fields are `created_at`. |
 | `FilterLteq` | `interface{}` | `filter_lteq` | no | If set, return records where the specified field is less than or equal the supplied value. Valid fields are `created_at`. |
+| `InboxId` | `int64` | `inbox_id` | no | ID of the associated Inbox. Either this or `inbox_registration_id` is required if the user is not a Site Admin. |
+| `InboxRegistrationId` | `int64` | `inbox_registration_id` | no | ID of the associated Inbox Registration. Either this or `inbox_id` is required if the user is not a Site Admin. |
 | `PerPage` | `int64` | `per_page` | no | From the embedded `files_sdk.ListParams`: requests the number of results per page. Zero uses the API default. |
 | `Cursor` | `string` | `cursor` | no | From the embedded `files_sdk.ListParams`: starts the listing at an API cursor. Empty starts at the first page. |
 | `MaxPages` | `int64` | not sent | no | From the embedded `files_sdk.ListParams`. Its tags send nothing to the API. |

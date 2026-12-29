@@ -38,6 +38,10 @@ type InboxUploadListParams struct {
 	FilterLt interface{} `url:"filter_lt,omitempty" json:"filter_lt,omitempty" path:"filter_lt"`
 	// If set, return records where the specified field is less than or equal the supplied value. Valid fields are `created_at`.
 	FilterLteq interface{} `url:"filter_lteq,omitempty" json:"filter_lteq,omitempty" path:"filter_lteq"`
+	// ID of the associated Inbox. Either this or `inbox_registration_id` is required if the user is not a Site Admin.
+	InboxId int64 `url:"inbox_id,omitempty" json:"inbox_id,omitempty" path:"inbox_id"`
+	// ID of the associated Inbox Registration. Either this or `inbox_id` is required if the user is not a Site Admin.
+	InboxRegistrationId int64 `url:"inbox_registration_id,omitempty" json:"inbox_registration_id,omitempty" path:"inbox_registration_id"`
 	// ListParams controls cursor-based pagination: PerPage and Cursor are sent to the API, and MaxPages, which is not sent, limits the number of pages requested when positive; zero allows all pages.
 	ListParams
 }
