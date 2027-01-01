@@ -222,8 +222,6 @@ type ExpectationUpdateParams struct {
 	MaxOpenInterval int64 `url:"max_open_interval,omitempty" json:"max_open_interval,omitempty" path:"max_open_interval"`
 	// Versioned success criteria definition for the expectation, including optional Files Transform Script content validation in criteria v2.
 	Criteria interface{} `url:"criteria,omitempty" json:"criteria,omitempty" path:"criteria"`
-	// Workspace ID. `0` means the default workspace.
-	WorkspaceId int64 `url:"workspace_id,omitempty" json:"workspace_id,omitempty" path:"workspace_id"`
 }
 
 // ExpectationDeleteParams contains the request parameters for DELETE /expectations/{id}.

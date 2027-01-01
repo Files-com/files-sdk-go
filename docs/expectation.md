@@ -206,7 +206,6 @@ Parameters, `files_sdk.ExpectationUpdateParams`:
 | `InactivityInterval` | `int64` | `inactivity_interval` | no | How many quiet seconds are required before final closure. |
 | `MaxOpenInterval` | `int64` | `max_open_interval` | no | Hard-stop duration in seconds for unscheduled expectations. |
 | `Criteria` | `interface{}` | `criteria` | no | Versioned success criteria definition for the expectation, including optional Files Transform Script content validation in criteria v2. |
-| `WorkspaceId` | `int64` | `workspace_id` | no | Workspace ID. `0` means the default workspace. |
 
 Example:
 
